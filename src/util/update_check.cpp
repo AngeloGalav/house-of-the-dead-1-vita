@@ -152,6 +152,8 @@ std::string fetchLatest()
     httpGet("https://api.github.com/repos/TawhidI-602/The-House-of-the-Dead-ReWrithe/releases/latest",
             [&](const char* d, size_t n) { body.append(d, n); return body.size() < (2u << 20); }, nullptr, true);
     return body;
+#elif defined(__vita__)
+    return {};   // vita (docs/vita.md): no update check on the console
 #else
     // linux (2026-11-03): the system's curl (on every desktop distribution, SteamOS and macOS; no TLS library of our
     // own); the address is a constant (no player text reaches the shell). No curl: no check

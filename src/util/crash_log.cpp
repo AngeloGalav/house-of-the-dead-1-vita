@@ -25,7 +25,9 @@
 #pragma comment(lib, "dbghelp.lib")
 #else
 #include <cstdint>
+#ifndef __vita__
 #include <dlfcn.h>
+#endif
 #include <signal.h>
 #include <unistd.h>
 #include <vector>
@@ -50,6 +52,9 @@ int backtrace(void** frames, int max)
 }
 char** backtrace_symbols(void* const*, int) { return nullptr; }
 } // namespace
+#elif defined(__vita__)
+// vita (docs/vita.md): no execinfo, no signals for faults (the system writes its own core dump to ux0:data); the
+// report keeps the C++ termination messages and the log
 #else
 #include <execinfo.h>
 #endif
@@ -306,6 +311,9 @@ std::string hereStack()
     RtlCaptureContext(&ctx);
     return stackOf(ctx, GetCurrentThread());
 }
+#elif defined(__vita__)
+std::string hereStack() { return "  (no stack on the Vita: see the system's core dump in ux0:data)\n"; }
+void installSignals() {}
 #else
 // Linux / macOS: module + offset per frame (dladdr), and the symbol when the exe exports it (backtrace_symbols)
 std::string stackOf(void* const* frames, int n)

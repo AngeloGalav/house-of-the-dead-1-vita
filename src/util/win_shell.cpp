@@ -22,7 +22,9 @@
 #include <cstdlib>
 #include <cstring>
 #include <fcntl.h>
+#ifndef __vita__
 #include <sys/wait.h>
+#endif
 #include <unistd.h>
 #ifdef __APPLE__
 #include <mach-o/dyld.h>
@@ -378,6 +380,11 @@ std::string findProgram(const std::string& name) {
     return {};
 }
 
+#ifdef __vita__
+// vita (docs/vita.md): one program on the console, nothing to start
+bool launch(const std::string&, const std::string&, const std::string&) { return false; }
+int runHidden(const std::string&, const std::string&, int) { return -1; }
+#else
 // a detached child (double fork: no zombie; its own session, so it outlives this process)
 bool launch(const std::string& exe, const std::string& args, const std::string& workDir) {
     const std::string path = findProgram(exe);
@@ -431,6 +438,7 @@ int runHidden(const std::string& exe, const std::string& args, int seconds) {
     if (!WIFEXITED(st)) return -1;
     return WEXITSTATUS(st) == 127 ? -1 : WEXITSTATUS(st);
 }
+#endif  // __vita__
 #else
 std::string findProgram(const std::string& name) {
     wchar_t buf[MAX_PATH * 2];

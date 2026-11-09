@@ -19,6 +19,8 @@
 #pragma comment(lib, "bcrypt.lib")
 #elif defined(__APPLE__)
 #include <stdlib.h>   // arc4random_buf
+#elif defined(__vita__)
+#include <psp2/kernel/rng.h>   // vita: sceKernelGetRandomNumber
 #elif defined(__linux__)
 #include <cerrno>
 #include <sys/random.h>
@@ -96,6 +98,13 @@ bool random(void* out, size_t n)
     return BCryptGenRandom(nullptr, p, ULONG(n), BCRYPT_USE_SYSTEM_PREFERRED_RNG) >= 0;
 #elif defined(__APPLE__)
     arc4random_buf(p, n);
+    return true;
+#elif defined(__vita__)
+    while (n > 0) {   // (the kernel's generator: at most 64 bytes a call)
+        const size_t k = n < 64 ? n : 64;
+        if (sceKernelGetRandomNumber(p, k) < 0) return false;
+        p += k, n -= k;
+    }
     return true;
 #elif defined(__linux__)
     while (n > 0) {

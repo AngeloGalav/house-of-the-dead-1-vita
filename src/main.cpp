@@ -168,6 +168,9 @@ extern "C" {
 __declspec(dllexport) DWORD NvOptimusEnablement = 1;
 __declspec(dllexport) int AmdPowerXpressRequestHighPerformance = 1;
 }
+#elif defined(__vita__)
+#define _popen(c, m) ((void)(c), static_cast<FILE*>(nullptr))   // vita: no ffmpeg pipe (the clip tools are desktop only)
+#define _pclose(p) ((void)(p), -1)
 #else
 #define _popen(c, m) popen(c, "w")   // (the scene clip's ffmpeg pipe; glibc refuses a "b" in the mode)
 #define _pclose pclose

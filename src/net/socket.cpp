@@ -25,8 +25,12 @@ using SockLen = int;
 #else
 #include <arpa/inet.h>
 #include <fcntl.h>
+#ifdef __vita__
+#include <psp2/net/netctl.h>   // vita: no getifaddrs; the console's one address from the network control
+#else
 #include <ifaddrs.h>
 #include <net/if.h>
+#endif
 #include <netdb.h>
 #include <netinet/in.h>
 #include <sys/select.h>
@@ -145,6 +149,16 @@ std::vector<LocalIf> localInterfaces()
         }
         break;
     }
+#elif defined(__vita__)
+    SceNetCtlInfo ip{}, mask{};
+    if (sceNetCtlInetGetInfo(SCE_NETCTL_INFO_GET_IP_ADDRESS, &ip) < 0 || sceNetCtlInetGetInfo(SCE_NETCTL_INFO_GET_NETMASK, &mask) < 0)
+        return r;
+    in_addr a{}, m{};
+    if (inet_pton(AF_INET, ip.ip_address, &a) != 1 || inet_pton(AF_INET, mask.netmask, &m) != 1)
+        return r;
+    int prefix = 0;
+    for (uint32_t b = ntohl(m.s_addr); b & 0x80000000u; b <<= 1) ++prefix;
+    add(ntohl(a.s_addr), prefix);
 #else
     ifaddrs* list = nullptr;
     if (getifaddrs(&list) != 0)
