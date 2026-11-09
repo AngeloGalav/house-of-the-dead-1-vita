@@ -4,6 +4,7 @@
 #   vita/build.sh             configure (first time) and build: build-vita/hotd-rewrithe.vpk
 #   vita/build.sh clean       wipe build-vita/ first
 #   vita/build.sh shell       a shell in the build container (the repository at /work)
+#   vita/build.sh shadertest  the Cg test homebrew: build-vita-shadertest/shadertest.vpk
 #
 # Needs Docker (or podman: HOTD_DOCKER=podman). The image (vita/Dockerfile) is built once and tagged by the hash of
 # the Dockerfile, so an edit to it makes a new one. Outputs belong to you (the container runs with your uid).
@@ -26,6 +27,9 @@ run() {
 
 case "${1:-}" in
     shell) run bash; exit ;;
+    shadertest)   # the Cg test homebrew (vita/shadertest): build-vita-shadertest/shadertest.vpk
+        run bash -c "cmake -S vita/shadertest -B build-vita-shadertest -G Ninja -DCMAKE_TOOLCHAIN_FILE=\$VITASDK/share/vita.toolchain.cmake && cmake --build build-vita-shadertest"
+        exit ;;
     clean) rm -rf build-vita; shift ;;
 esac
 
