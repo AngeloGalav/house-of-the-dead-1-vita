@@ -1,0 +1,547 @@
+// vita (docs/vita.md): the GLSL programs of the renderer, the HUD, the overlays and the Gallery as Cg (vita_shaders.h).
+// Each is a translation of the GLSL next to it in the game's source; what the Vita leaves out is said where it is.
+#include "render/vita_shaders.h"
+
+#include <cstring>
+
+namespace hotd::vita {
+
+namespace {
+
+// ---- shared pieces ------------------------------------------------------------------------------------------------
+
+// (the Vita's Cg: no integer division / modulo by a variable, no int min / max / clamp: these do them exactly for the
+// values here, |a| < 2^22; idiv / imod floor, as the GLSL's ((t % n) + n) % n)
+#define CG_HELPERS \
+    "int ri(float x) { return int(floor(x + 0.5)); }\n" \
+    "int imin(int a, int b) { return a < b ? a : b; }\n" \
+    "int imax(int a, int b) { return a > b ? a : b; }\n" \
+    "int iclamp(int a, int lo, int hi) { return a < lo ? lo : a > hi ? hi : a; }\n" \
+    "int idiv(int a, int b) { return int(floor((float(a) + 0.5) / float(b))); }\n" \
+    "int imod(int a, int b) { return a - idiv(a, b) * b; }\n"
+
+// a quad from the vertex index (gl_VertexID & 1, gl_VertexID >> 1): 0,0 1,0 0,1 1,1
+#define CG_QUAD "    int id = ri(aVid);\n    float2 c = float2(float(id & 1), float(id >> 1));\n"
+
+const char* const kVidAttribs[] = {"", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "aVid", nullptr};
+
+// ---- overlay.cpp, hud.cpp's Remake quads: uRect, vUV = (c.x, 1 - c.y) ---------------------------------------------
+
+const char* const kQuadVsNeedles[] = {"uniform vec4 uRect;", "vUV = vec2(c.x, 1.0 - c.y);", nullptr};
+const char* kQuadVs = CG_HELPERS
+    "void main(float aVid, uniform float4 uRect, out float4 oPos : POSITION, out float2 vUV : TEXCOORD0)\n"
+    "{\n" CG_QUAD
+    "    vUV = float2(c.x, 1.0 - c.y);\n"
+    "    oPos = float4(uRect.xy + c * uRect.zw, 0.0, 1.0);\n"
+    "}\n";
+
+// hud.cpp kVs: uRect + uUV
+const char* const kHudVsNeedles[] = {"uniform vec4 uRect;", "uniform vec4 uUV;", "mix(uUV.x, uUV.y, c.x)", nullptr};
+const char* kHudVs = CG_HELPERS
+    "void main(float aVid, uniform float4 uRect, uniform float4 uUV, out float4 oPos : POSITION, out float2 vUV : TEXCOORD0)\n"
+    "{\n" CG_QUAD
+    "    vUV = float2(lerp(uUV.x, uUV.y, c.x), lerp(uUV.z, uUV.w, c.y));\n"
+    "    oPos = float4(uRect.xy + c * uRect.zw, 0.0, 1.0);\n"
+    "}\n";
+
+// overlay.cpp kFs: the texture
+const char* const kTexFsNeedles[] = {"uniform sampler2D uTex;", "void main() { oColor = texture(uTex, vUV); }", nullptr};
+const char* kTexFs =
+    "float4 main(float2 vUV : TEXCOORD0, uniform sampler2D uTex) : COLOR { return tex2D(uTex, vUV); }\n";
+
+// overlay.cpp kRingFs: the reload ring
+const char* const kRingFsNeedles[] = {"uniform float uFill;", "fwidth(r)", nullptr};
+const char* kRingFs =
+    "float4 main(float2 vUV : TEXCOORD0, uniform float uFill) : COLOR\n"
+    "{\n"
+    "    float2 p = vUV * 2.0 - 1.0;\n"
+    "    float r = length(p), aa = fwidth(r);\n"
+    "    float ring = smoothstep(0.70 - aa, 0.70 + aa, r) * (1.0 - smoothstep(0.94 - aa, 0.94 + aa, r));\n"
+    "    float a = atan2(p.x, -p.y);\n"
+    "    float f = (a < 0.0 ? a + 6.2831853 : a) / 6.2831853;\n"
+    "    return float4(0.86, 0.06, 0.06, ring * (f <= uFill ? 0.95 : 0.22));\n"
+    "}\n";
+
+// hud.cpp kFs: the texture, the rainbow tint
+const char* const kHudFsNeedles[] = {"uniform vec4 uTint;", "uniform sampler2D uTex;", nullptr};
+const char* kHudFs =
+    "float4 main(float2 vUV : TEXCOORD0, uniform sampler2D uTex, uniform float4 uTint) : COLOR\n"
+    "{\n"
+    "    float4 o = tex2D(uTex, vUV);\n"
+    "    if (uTint.a > 0.5) o.rgb = max(o.r, max(o.g, o.b)) * uTint.rgb;\n"
+    "    return o;\n"
+    "}\n";
+
+// hud.cpp kRemakeBgFs: the Remake menu's background picture
+const char* const kRemakeBgNeedles[] = {"uniform float uGrey;", "uniform vec3 uMul, uAdd;", nullptr};
+const char* kRemakeBgFs = CG_HELPERS
+    "float4 main(float2 vUV : TEXCOORD0, float4 wpos : WPOS, uniform sampler2D uTex, uniform float4 uUV,\n"
+    "            uniform float uGrey, uniform float3 uMul, uniform float3 uAdd, uniform float uFade, uniform float uAlpha) : COLOR\n"
+    "{\n"
+    "    float4 t = tex2D(uTex, lerp(uUV.xy, uUV.zw, vUV));\n"
+    "    float3 c = uGrey > 1.5 ? float3(20.0, 16.0, 16.0) : (uGrey > 0.5 ? float3(t.r * 204.0) : t.rgb * 255.0);\n"
+    "    float l = dot(c, float3(0.3, 0.59, 0.11));\n"
+    "    c = (l * 0.8 + c * 0.2) * lerp(0.62, 0.85, uFade) * uMul + uAdd;\n"
+    "    float2 v = vUV * 2.0 - 1.0;\n"
+    "    float vig = 1.0 - lerp(0.6, 0.3, uFade) * pow(clamp((sqrt(v.x * v.x * 0.8 + v.y * v.y) - 0.35) / 0.85, 0.0, 1.0), 1.4);\n"
+    // (the dither: a small ordered pattern instead of the integer hash, the same +-0.5 range)
+    "    int2 q = int2(wpos.xy) & 3;\n"
+    "    float dz = (float((q.x * 2 + q.y * 3) & 3) + float(((q.x ^ q.y) & 1) * 4)) / 8.0 - 0.4375;\n"
+    "    return float4(clamp((c * vig + dz) / 255.0, 0.0, 1.0), uAlpha);\n"
+    "}\n";
+
+// hud.cpp kRemakeFgFs
+const char* const kRemakeFgNeedles[] = {"uniform float uShadow;", "uniform float uAlpha;", nullptr};
+const char* kRemakeFgFs =
+    "float4 main(float2 vUV : TEXCOORD0, uniform sampler2D uTex, uniform float uAlpha, uniform float uShadow) : COLOR\n"
+    "{\n"
+    "    float4 t = tex2D(uTex, vUV);\n"
+    "    return lerp(t, float4(0.0, 0.0, 0.0, t.a), uShadow) * uAlpha;\n"
+    "}\n";
+
+// gamma.cpp / crt.cpp: the full-screen triangle strip
+const char* const kFullVsNeedles[] = {"gl_Position = vec4(c * 2.0 - 1.0, 0.0, 1.0);", nullptr};
+const char* kFullVs = CG_HELPERS
+    "void main(float aVid, out float4 oPos : POSITION)\n"
+    "{\n" CG_QUAD
+    "    oPos = float4(c * 2.0 - 1.0, 0.0, 1.0);\n"
+    "}\n";
+
+// gamma.cpp kFs: the picture through the gamma (the source is the size of the target: vglViewport)
+const char* const kGammaFsNeedles[] = {"uniform float uInv;", "uniform int uSrgb;", nullptr};
+const char* kGammaFs =
+    "float4 main(float4 wpos : WPOS, uniform sampler2D uSrc, uniform float uInv, uniform float uSrgb,\n"
+    "            uniform float4 vglFrag, uniform float4 vglViewport) : COLOR\n"
+    "{\n"
+    "    float2 fc = float2(wpos.x, vglFrag.x * wpos.y + vglFrag.y);\n"
+    "    float3 c = tex2D(uSrc, (fc - vglViewport.xy) / vglViewport.zw).rgb;\n"
+    "    if (uSrgb > 0.5) c = lerp(c * 12.92, 1.055 * pow(c, float3(1.0 / 2.4)) - 0.055, step(float3(0.0031308), c));\n"
+    "    return float4(pow(clamp(c, 0.0, 1.0), float3(uInv)), 1.0);\n"
+    "}\n";
+
+// gallery.cpp kBackVs / kBackFs
+const char* const kGalleryVsNeedles[] = {"uniform vec4 uPos;", "uniform vec4 uUv;", nullptr};
+const char* kGalleryVs = CG_HELPERS
+    "void main(float aVid, uniform float4 uPos, uniform float4 uUv, out float4 oPos : POSITION, out float2 vUV : TEXCOORD0)\n"
+    "{\n" CG_QUAD
+    "    vUV = uUv.xy + float2(c.x, 1.0 - c.y) * uUv.zw;\n"
+    "    oPos = float4(uPos.xy + c * uPos.zw, 0.0, 1.0);\n"
+    "}\n";
+const char* const kGalleryFsNeedles[] = {"uniform vec4 uArea;", "uniform vec3 uPanels;", nullptr};
+const char* kGalleryFs = CG_HELPERS
+    "float3 stage(float2 q, float3 uBase, float4 uShadow, float4 uStage)\n"
+    "{\n"
+    "    float mh = max(uStage.z, 1.0);\n"
+    "    float2 w = float2((q.x - uStage.x) / (mh * 0.95), (q.y - (uStage.y + mh * 0.6)) / (mh * 0.95));\n"
+    "    float wall = exp(-dot(w, w) * 1.3);\n"
+    "    float3 col = uBase * 0.6 + float3(0.062, 0.056, 0.054) * wall;\n"
+    "    float2 f = (q - uStage.xy) / float2(max(uShadow.z, 1.0) * 3.4, max(uShadow.w, 1.0) * 3.4);\n"
+    "    col += float3(0.075, 0.068, 0.064) * exp(-dot(f, f) * 1.1);\n"
+    "    if (uShadow.z > 0.0) {\n"
+    "        float2 s = (q - uShadow.xy) / uShadow.zw;\n"
+    "        col *= 1.0 - 0.8 * (1.0 - smoothstep(0.1, 1.0, length(s)));\n"
+    "    }\n"
+    "    int2 iq = int2(q) & 3;\n"
+    "    col += (float((iq.x * 2 + iq.y * 3) & 3) / 4.0 - 0.375) / 255.0;\n"
+    "    return max(col, float3(0.0));\n"
+    "}\n"
+    "float4 main(float2 vUV : TEXCOORD0, float4 wpos : WPOS, uniform float4 uArea, uniform float3 uBase,\n"
+    "            uniform float4 uShadow, uniform float uMode, uniform sampler2D uTex, uniform float4 uStage,\n"
+    "            uniform float3 uPanels, uniform float4 vglFrag) : COLOR\n"
+    "{\n"
+    "    float2 fc = float2(wpos.x, vglFrag.x * wpos.y + vglFrag.y);\n"
+    "    float2 p = (fc - uArea.xy) / uArea.zw;\n"
+    "    int mode = ri(uMode);\n"
+    "    if (mode == 2) return tex2D(uTex, vUV);\n"
+    "    if (mode == 3) return float4(stage(fc, uBase, uShadow, uStage), 1.0);\n"
+    "    if (mode == 4) {\n"
+    "        float d = uStage.y - fc.y;\n"
+    "        float a = d <= 0.0 ? 1.0 : 1.0 - 0.3 * (1.0 - smoothstep(0.0, uStage.z * 0.45, d));\n"
+    "        return float4(stage(fc, uBase, uShadow, uStage), a);\n"
+    "    }\n"
+    "    if (mode == 5) return float4(stage(fc, uBase, uShadow, uStage), uStage.w);\n"
+    "    if (mode == 6) {\n"
+    "        float2 q = (p - 0.5) * 2.0;\n"
+    "        float a = smoothstep(0.6, 1.5, length(q)) * 0.6;\n"
+    "        float x = fc.x, k = uArea.w * 0.1;\n"
+    "        if (uPanels.x > 0.0) a = max(a, 0.38 * (1.0 - smoothstep(uPanels.x - k, uPanels.x + k * 1.6, x)));\n"
+    "        if (uPanels.y < uArea.x + uArea.z) a = max(a, 0.42 * smoothstep(uPanels.y - k * 1.6, uPanels.y + k, x));\n"
+    "        if (uPanels.z > 0.0) a = max(a, 0.55 * (1.0 - smoothstep(uPanels.z - k, uPanels.z + k * 0.5, fc.y)));\n"
+    "        return float4(0.0, 0.0, 0.0, a);\n"
+    "    }\n"
+    "    if (mode == 1) {\n"
+    "        float2 q = (p - 0.5) * 2.0;\n"
+    "        return float4(0.0, 0.0, 0.0, smoothstep(0.55, 1.45, length(q)) * 0.65);\n"
+    "    }\n"
+    "    float2 c = p - float2(0.5, 0.56);\n"
+    "    c.x *= uArea.z / uArea.w;\n"
+    "    float spot = exp(-dot(c, c) * 3.2);\n"
+    "    float3 col = uBase * (0.55 + 1.6 * spot) + float3(0.050, 0.046, 0.044) * spot;\n"
+    "    if (uShadow.z > 0.0) {\n"
+    "        float2 s = (fc - uShadow.xy) / uShadow.zw;\n"
+    "        col *= 1.0 - 0.75 * (1.0 - smoothstep(0.15, 1.0, length(s)));\n"
+    "    }\n"
+    "    return float4(min(col, float3(1.0)), 1.0);\n"
+    "}\n";
+
+// ---- renderer.cpp: the world -------------------------------------------------------------------------------------
+// The Vita's version of kVertexShader / kFragmentShader. Left out (render/gl_vita.cpp keeps them off): Draw Depth's
+// Arcade Sort and key band (uSort, uHybrid: the polygons' sort keys from a texture buffer, gl_FragDepth), texture
+// packs (uHasRepl), the debugging ids (uIdMode, uTie). Integer data arrive as floats: the vertex attributes
+// unnormalised, the 16-bit palette textures as luminance + alpha bytes (gl_vita.cpp's upload). The texture arrays are
+// a 2D atlas (vglAtlas). The "flat" varyings are interpolated: every vertex of a polygon carries the same values, so
+// they are rounded back (ri) where they are used.
+
+const char* const kWorldVsNeedles[] = {"uniform usampler2D uPalAnim;", "uniform samplerBuffer uSortKeys;", nullptr};
+const char* const kWorldAttribs[] = {"aPos", "aUV", "aNrm", "aRect", "aFlagsLayer", "aColor", "aPal", "aLodCoef", nullptr};
+const char* kWorldVs = CG_HELPERS
+    "int pal16(sampler2D s, int i)\n"
+    "{\n"
+    "    float4 t = tex2Dlod(s, float4((float(i) + 0.5) / 1024.0, 0.5, 0.0, 0.0));\n"
+    "    return ri(t.r * 255.0) + ri(t.a * 255.0) * 256;\n"
+    "}\n"
+    "void main(float3 aPos, float2 aUV, float3 aNrm, float4 aRect, float2 aFlagsLayer, float4 aColor, float aPal,\n"
+    "    float aLodCoef,\n"
+    "    uniform sampler2D uPalAnim, uniform sampler2D uSetPal, uniform float uShading, uniform float uGrey,\n"
+    "    uniform float4x4 uViewProj, uniform float3 uOffset, uniform float3x3 uRot, uniform float2 uUVScroll,\n"
+    "    uniform float uDepthBias, uniform float3 uCamPos, uniform float uFloorY, uniform float uFloorPull,\n"
+    "    uniform float uPush, uniform float uFlat, uniform float uBiasScale, uniform float uRainbow,\n"
+    "    uniform float3 uBloodRgb, uniform float uRainbowPhase, uniform float3 uRainbowTable[90],\n"
+    "    uniform float uRainbowGame, uniform float uRainbowSync, uniform float uPalOver, uniform float uBodyHue,\n"
+    "    out float4 oPos : POSITION, out float4 vUvFl : TEXCOORD0, out float4 vRect : TEXCOORD1,\n"
+    "    out float4 vColor : TEXCOORD2, out float4 vWorldLod : TEXCOORD3, out float4 vNrmPal : TEXCOORD4,\n"
+    "    out float4 vRainW : TEXCOORD5)\n"
+    "{\n"
+    "    float3 world = mul(aPos, uRot) + uOffset;\n"
+    "    float4 pos = mul(float4(world, 1.0), uViewProj);\n"
+    "    int fl = ri(aFlagsLayer.x);\n"
+    "    float layer = float((fl >> 13) & 3);\n"
+    "    pos.z -= (uDepthBias + layer * 1e-5) * uBiasScale * pos.w;\n"
+    "    float3 toCam = uCamPos - world;\n"
+    "    float dist = length(toCam);\n"
+    "    float pull = 0.0;\n"
+    "    int floorPull = ri(uFloorPull);\n"
+    "    bool m2 = uShading > 0.5;\n"
+    "    if (floorPull != 0 && (world.y < uFloorY + 3.0 || floorPull == 3)) {\n"
+    "        float w = floorPull == 3 ? 1.0 : clamp((uFloorY + 3.0 - world.y) / 1.5, 0.0, 1.0);\n"
+    "        float dip = floorPull == 2 ? 0.3 : 2.2, cap = floorPull == 2 ? 3.0 : 14.0;\n"
+    "        pull = min(dip / max(abs(toCam.y) / max(dist, 1e-6), 0.1), cap) * w;\n"
+    "    } else if (floorPull == 2 && m2) {\n"
+    "        float3 n = mul(aNrm, uRot);\n"
+    "        float nl = length(n);\n"
+    "        if (nl > 1e-3) pull = min(0.3 / max(abs(dot(toCam, n / nl)) / max(dist, 1e-6), 0.1), 3.0);\n"
+    "    }\n"
+    "    if (layer > 0.0) pull += layer * 0.05 * length(uRot[0]);\n"
+    "    pull -= uPush;\n"
+    "    if (pull != 0.0) {\n"
+    "        float d = min(pull, dist * 0.5);\n"
+    "        float4 q = mul(float4(world + toCam / max(dist, 1e-6) * d, 1.0), uViewProj);\n"
+    "        pos.z = (q.z / q.w - (uDepthBias + layer * 1e-5) * uBiasScale) * pos.w;\n"
+    "    }\n"
+    "    float3 nrm = mul(aNrm, uRot);\n"
+    "    if (m2) {\n"
+    "        float3 c0 = uRot[0], c1 = uRot[1], c2 = uRot[2];\n"
+    "        float sc = length(c0) * length(c1) * length(c2);\n"
+    "        float m = max(length(c0), max(length(c1), length(c2)));\n"
+    "        if (abs(dot(c0, cross(c1, c2))) <= 1e-3 * m * m * m) {\n"
+    "            float3 g = aNrm.x * cross(c1, c2) + aNrm.y * cross(c2, c0) + aNrm.z * cross(c0, c1);\n"
+    "            float gl = length(g);\n"
+    "            nrm = gl > 1e-5 * pow(sc, 2.0 / 3.0) ? g / gl : float3(0.0);\n"
+    "        }\n"
+    "    }\n"
+    "    int pal = ri(aPal);\n"
+    "    float4 col = aColor;\n"
+    "    int flat_ = ri(uFlat);\n"
+    "    if (flat_ >= 0 && m2) {\n"
+    "        pal = flat_;\n"
+    "        fl = fl & ~31;\n"
+    "    }\n"
+    "    int rainbow = ri(uRainbow), sync = ri(uRainbowSync);\n"
+    "    if (pal < 1024) {\n"
+    "        if (m2) {\n"
+    "            int b = pal16(uSetPal, pal);\n"
+    "            col.rgb = float3(float(b & 31), float((b >> 5) & 31), float((b >> 10) & 31));\n"
+    "            if (uGrey > 0.5 && (pal < 8 || pal >= 24)) {\n"
+    "                int g = idiv(ri(col.r) + ri(col.g) + ri(col.b), 3) & 30;\n"
+    "                col.rgb = float3(float(g));\n"
+    "            }\n"
+    "        }\n"
+    "        int palIdx = sync >= 0 && rainbow != 0 && rainbow != 3 && pal == 1023 ? sync : pal;\n"
+    "        int p = pal16(uPalAnim, palIdx);\n"
+    "        int over = ri(uPalOver);\n"
+    "        if (over != 0 && pal == 583) p = over;\n"
+    "        if ((p & 0x8000) != 0) col.rgb = float3(float(p & 31), float((p >> 5) & 31), float((p >> 10) & 31));\n"
+    "    }\n"
+    "    float3 rain = float3(1.0);\n"
+    "    float rainPal = 0.0;\n"
+    "    if (rainbow == 3) rain = uBloodRgb;\n"
+    "    else if (rainbow != 0) {\n"
+    "        float h = uRainbowPhase + (rainbow == 1 ? dot(uOffset, float3(0.0043, 0.0029, 0.0061)) : 0.0);\n"
+    "        if (uBodyHue >= 0.0 && uBodyHue < 1.0) h = uBodyHue;\n"
+    "        else if (uBodyHue >= 2.0 && rainbow == 1) h = uRainbowPhase + frac(uBodyHue);\n"
+    "        if (uRainbowGame > 0.5) {\n"
+    "            float s = frac(h) * 90.0;\n"
+    "            int i = imod(int(s), 90);\n"
+    "            rain = lerp(uRainbowTable[i], uRainbowTable[i == 89 ? 0 : i + 1], s - floor(s));\n"
+    "        } else\n"
+    "            rain = clamp(abs(frac(h + float3(0.0, 2.0, 1.0) / 3.0) * 6.0 - 3.0) - 1.0, 0.0, 1.0);\n"
+    "        if (m2 && pal == 1023 && uGrey < 0.5 && sync < 0) rainPal = 1.0;\n"
+    "    }\n"
+    "    oPos = pos;\n"
+    "    vUvFl = float4(aUV + uUVScroll, float(fl), aFlagsLayer.y);\n"
+    "    vRect = aRect;\n"
+    "    vColor = col;\n"
+    "    vWorldLod = float4(world, aLodCoef);\n"
+    "    vNrmPal = float4(nrm, rainPal);\n"
+    "    vRainW = float4(rain, pos.w);\n"
+    "}\n";
+
+const char* const kWorldFsNeedles[] = {"uniform sampler2DArray uLayers;", "uniform sampler2D uXlat;", nullptr};
+const char* kWorldFs = CG_HELPERS
+    "#define TEXTURED 1\n#define MIRRORU 2\n#define MIRRORV 4\n#define TRANSLUCENT 8\n#define CHECKER 16\n"
+    "#define DOUBLESIDED 32\n#define HALFALPHA 64\n#define INSIDERECT 128\n"
+    "int wrapCoord(int t, int size, bool mirror)\n"
+    "{\n"
+    "    if (mirror) { int p = 2 * size; int m = imod(t, p); return m < size ? m : p - 1 - m; }\n"
+    "    return imod(t, size);\n"
+    "}\n"
+    // a texel of a layer of the atlas, nearest (texelFetch)
+    "float4 atlasTexel(sampler2D s, float4 atlas, float4 inv, int x, int y, int layer)\n"
+    "{\n"
+    "    int cols = imax(ri(atlas.z), 1);\n"
+    "    float2 p = float2(float(imod(layer, cols) * ri(atlas.x) + x), float(idiv(layer, cols) * ri(atlas.y) + y)) + 0.5;\n"
+    "    return tex2D(s, p * inv.xy);\n"
+    "}\n"
+    // a layer's picture at t (0..1 over the layer, repeated), filtered by the texture's own filter (texture())
+    "float4 atlasSample(sampler2D s, float4 atlas, float4 inv, float2 t, int layer)\n"
+    "{\n"
+    "    int cols = imax(ri(atlas.z), 1);\n"
+    "    float2 tile = atlas.xy;\n"
+    "    float2 base = float2(float(imod(layer, cols)), float(idiv(layer, cols))) * tile;\n"
+    "    float2 p = base + clamp(frac(t) * tile, float2(0.5), tile - 0.5);\n"
+    "    return tex2D(s, p * inv.xy);\n"
+    "}\n"
+    "float4 main(float4 vUvFl : TEXCOORD0, float4 vRect : TEXCOORD1, float4 vColor : TEXCOORD2,\n"
+    "    float4 vWorldLod : TEXCOORD3, float4 vNrmPal : TEXCOORD4, float4 vRainW : TEXCOORD5, float4 wpos : WPOS,\n"
+    "    uniform float uPcTint, uniform float uRainbow, uniform float uBodyHue, uniform int uBloodRows,\n"
+    "    uniform float uShading, uniform sampler2D uLayers, uniform sampler2D uLuma, uniform sampler2D uXlat,\n"
+    "    uniform float uLighting, uniform float3 uLightDir, uniform float uAmbient, uniform float uFilter,\n"
+    "    uniform float uTransp, uniform float3 uCamPos, uniform float uM2Gamma, uniform float uM2Black,\n"
+    "    uniform float uM2Known, uniform float3 uM2Light, uniform float uM2Diffuse[32], uniform float uM2Ambient[32],\n"
+    "    uniform float uM2SpecScale[32], uniform float uM2SpecCtl[32], uniform float3 uCamFwd, uniform float uClampUV,\n"
+    "    uniform float uPcCullSign, uniform float uCull, uniform float uMip, uniform float uFade, uniform float uSideOnly,\n"
+    "    uniform float2 uSideClip, uniform float uRamp, uniform float3 uRampStops[5], uniform float uGrey,\n"
+    "    uniform float3 uSepia[64], uniform float uPrepass, uniform float4 vglAtlas, uniform float4 vglAtlasInv) : COLOR\n"
+    "{\n"
+    "    float2 uv = vUvFl.xy;\n"
+    "    int fl = ri(vUvFl.z), fy = ri(vUvFl.w);\n"
+    "    int4 rect = int4(ri(vRect.x), ri(vRect.y), ri(vRect.z), ri(vRect.w));\n"
+    "    float3 world = vWorldLod.xyz;\n"
+    "    int lodCoef = ri(vWorldLod.w);\n"
+    "    float3 nrm = vNrmPal.xyz;\n"
+    "    float3 rain = vRainW.rgb;\n"
+    "    float z = vRainW.w;\n"
+    "    bool mirU = (fl & MIRRORU) != 0, mirV = (fl & MIRRORV) != 0;\n"
+    "    if ((fl & CHECKER) != 0 && ((int(wpos.x) + int(wpos.y)) & 1) != 0) discard;\n"
+    "    if (uSideOnly > 0.5 && abs(wpos.x - uSideClip.x) < uSideClip.y) discard;\n"
+    "    float lf = 1.0;\n"
+    "    if (uLighting > 0.5 && dot(nrm, nrm) >= 0.01) lf = uAmbient + (1.0 - uAmbient) * abs(dot(normalize(nrm), uLightDir));\n"
+    "    float4 o;\n"
+    "    if (uShading > 0.5) {\n"
+    "        if (uCull > 0.5 && (fl & DOUBLESIDED) == 0 && dot(nrm, world - uCamPos) < 0.0) discard;\n"
+    "        float polyLuma = 255.0 * lf;\n"
+    "        if (uM2Known > 0.5 && uLighting > 0.5) {\n"
+    "            int pi = (fl >> 8) & 31;\n"
+    "            float dotl = dot(nrm, uM2Light), dotp = dot(nrm, world - uCamPos);\n"
+    "            float l = dotl * dotp < 0.0 ? 0.0 : abs(dotl);\n"
+    "            float spec = 0.0;\n"
+    "            int ctl = ri(uM2SpecCtl[pi]);\n"
+    "            if (ctl != 0) {\n"
+    "                spec = max(dot(2.0 * dotl * nrm - uM2Light, uCamFwd), 0.0);\n"
+    "                if ((ctl >> 1) != 0) spec *= spec;\n"
+    "                if ((ctl >> 2) != 0) spec *= spec;\n"
+    "                if (((ctl + 1) >> 3) != 0) spec *= spec;\n"
+    "                spec *= uM2SpecScale[pi];\n"
+    "            }\n"
+    "            polyLuma = floor(clamp(l * uM2Diffuse[pi] + uM2Ambient[pi] + spec, 0.0, 255.0));\n"
+    "        }\n"
+    "        float shade = 15.0;\n"
+    "        if ((fl & TEXTURED) != 0) {\n"
+    "            bool translucent = (fl & TRANSLUCENT) != 0;\n"
+    "            int sheet = fy & 1;\n"
+    "            if (uFilter > 0.5) {\n"
+    // Model 2's mip level per pixel (MAME draw_scanline_tex), bilinear in it and blended with the next; the Vita
+    // leaves out the microtexture and the Clean Edges / Dithered cuts (Smooth's half-cover cut for all)
+    "                int maxLevel = imax(ri(log2(float(imin(rect.z, rect.w)))) - 1, 0);\n"
+    "                float coef = (lodCoef & 31) < 31 ? 350.725 * pow(0.70710678, float(lodCoef & 15)) : 0.0;\n"
+    "                float dist = coef * 4.0 * abs(dot(nrm, world - uCamPos));\n"
+    "                float lod = uMip > 0.5 ? (dist > 0.0 ? 2.0 * log2(z) - log2(dist) : 100.0) : 0.0;\n"
+    "                int L = iclamp(int(floor(lod)), 0, maxLevel);\n"
+    "                float a = 0.0;\n"
+    "                float sh[2];\n"
+    "                float cov[2];\n"
+    "                for (int k = 0; k < 2; ++k) {\n"
+    "                    int LL = imin(L + k, maxLevel);\n"
+    "                    float2 p = uv / float(1 << LL) - 0.5;\n"
+    "                    if ((fl & INSIDERECT) != 0) p = clamp(p, float2(0.0), float2(rect.z >> LL, rect.w >> LL) - 1.0);\n"
+    "                    int2 i = int2(floor(p));\n"
+    "                    float2 f = p - floor(p);\n"
+    "                    int ox = ((rect.x - 2048) >> LL) & 2047, oy = ((rect.y - 1024) >> LL) & 1023;\n"
+    "                    int w = rect.z >> LL, h = rect.w >> LL;\n"
+    "                    int x0 = wrapCoord(i.x, w, mirU), x1 = wrapCoord(i.x + 1, w, mirU);\n"
+    "                    int y0 = wrapCoord(i.y, h, mirV), y1 = wrapCoord(i.y + 1, h, mirV);\n"
+    "                    int lay = sheet ^ (LL & 1);\n"
+    "                    float s00 = floor(atlasTexel(uLayers, vglAtlas, vglAtlasInv, ox + x0, oy + y0, lay).r * 255.0 + 0.5);\n"
+    "                    float s10 = floor(atlasTexel(uLayers, vglAtlas, vglAtlasInv, ox + x1, oy + y0, lay).r * 255.0 + 0.5);\n"
+    "                    float s01 = floor(atlasTexel(uLayers, vglAtlas, vglAtlasInv, ox + x0, oy + y1, lay).r * 255.0 + 0.5);\n"
+    "                    float s11 = floor(atlasTexel(uLayers, vglAtlas, vglAtlasInv, ox + x1, oy + y1, lay).r * 255.0 + 0.5);\n"
+    "                    cov[k] = lerp(lerp(float(s00 != 15.0), float(s10 != 15.0), f.x), lerp(float(s01 != 15.0), float(s11 != 15.0), f.x), f.y);\n"
+    "                    sh[k] = lerp(lerp(s00, s10, f.x), lerp(s01, s11, f.x), f.y);\n"
+    "                }\n"
+    "                shade = sh[0];\n"
+    "                a = cov[0];\n"
+    "                if (lod > 0.0 && L < maxLevel) {\n"
+    "                    float fr = frac(lod);\n"
+    "                    shade = lerp(sh[0], sh[1], fr);\n"
+    "                    a = lerp(cov[0], cov[1], fr);\n"
+    "                }\n"
+    "                if (translucent && a < 0.5) discard;\n"
+    "            } else {\n"
+    "                int2 t = int2(floor(uv));\n"
+    "                int x = wrapCoord(t.x, rect.z, mirU), y = wrapCoord(t.y, rect.w, mirV);\n"
+    "                int ox = (rect.x - 2048) & 2047, oy = (rect.y - 1024) & 1023;\n"
+    "                shade = floor(atlasTexel(uLayers, vglAtlas, vglAtlasInv, ox + x, oy + y, sheet).r * 255.0 + 0.5);\n"
+    "                if (translucent && shade == 15.0) discard;\n"
+    "            }\n"
+    "        }\n"
+    "        if (uPrepass > 0.5) return float4(0.0);\n"
+    "        int b;\n"
+    "        if ((fl & TEXTURED) != 0) {\n"
+    "            int idx = ri(vColor.w) * 128 + int(shade * 8.0);\n"
+    "            float lum = floor(tex2D(uLuma, (float2(float(idx & 127), float(idx >> 7)) + 0.5) / 128.0).r * 255.0 + 0.5);\n"
+    "            b = imin(int(lum * polyLuma / 256.0), 63);\n"
+    "        } else {\n"
+    "            b = int(polyLuma) >> 2;\n"
+    "        }\n"
+    "        int3 base = int3(ri(vColor.r), ri(vColor.g), ri(vColor.b));\n"
+    "        float bx = (float(b) + 0.5) / 256.0;\n"
+    "        o = float4(tex2D(uXlat, float2(bx, (float(base.r) + 0.5) / 96.0)).r,\n"
+    "                   tex2D(uXlat, float2(bx, (float(32 + base.g) + 0.5) / 96.0)).r,\n"
+    "                   tex2D(uXlat, float2(bx, (float(64 + base.b) + 0.5) / 96.0)).r, 1.0);\n"
+    "        int rainbow = ri(uRainbow);\n"
+    "        if (vNrmPal.w > 0.5) {\n"
+    "            float lo0 = tex2D(uXlat, float2(bx, 0.5 / 96.0)).r, hi0 = tex2D(uXlat, float2(bx, 31.5 / 96.0)).r;\n"
+    "            float lo1 = tex2D(uXlat, float2(bx, 32.5 / 96.0)).r, hi1 = tex2D(uXlat, float2(bx, 63.5 / 96.0)).r;\n"
+    "            float lo2 = tex2D(uXlat, float2(bx, 64.5 / 96.0)).r, hi2 = tex2D(uXlat, float2(bx, 95.5 / 96.0)).r;\n"
+    "            o.rgb = float3(lo0, lo1, lo2) + (float3(hi0, hi1, hi2) - float3(lo0, lo1, lo2)) * rain;\n"
+    "        }\n"
+    "        int bloodRows = 0;\n"
+    "        if ((rainbow == 1 || rainbow == 2) && uBloodRows != 0 && uGrey < 0.5 && uBodyHue < 6.0) {\n"
+    "            float top = max(max(rain.r, rain.g), max(rain.b, 1e-3));\n"
+    "            float3 t = o.rgb;\n"
+    "            for (int c = 0; c < 3; ++c) {\n"
+    "                int rw = c == 0 ? base.r : c == 1 ? base.g : base.b;\n"
+    "                if (rw < 32 && ((uBloodRows >> rw) & 1) != 0) {\n"
+    "                    float x0 = tex2D(uXlat, float2(bx, (float(rw) + 0.5) / 96.0)).r;\n"
+    "                    float x1 = tex2D(uXlat, float2(bx, (float(32 + rw) + 0.5) / 96.0)).r;\n"
+    "                    float x2 = tex2D(uXlat, float2(bx, (float(64 + rw) + 0.5) / 96.0)).r;\n"
+    "                    float lo = min(x0, min(x1, x2)), hi = max(x0, max(x1, x2));\n"
+    "                    float rc = c == 0 ? rain.r : c == 1 ? rain.g : rain.b;\n"
+    "                    float v = (lo + (hi - lo) * rc / top) * top;\n"
+    "                    if (c == 0) t.r = v; else if (c == 1) t.g = v; else t.b = v;\n"
+    "                    ++bloodRows;\n"
+    "                }\n"
+    "            }\n"
+    "            o.rgb = t;\n"
+    "        }\n"
+    "        if (uGrey > 0.5) {\n"
+    "            float3 sep = o.rgb;\n"
+    "            for (int c = 0; c < 3; ++c) {\n"
+    "                int bc = c == 0 ? base.r : c == 1 ? base.g : base.b;\n"
+    "                int s = 0;\n"
+    "                for (int k = 0; k < 3; ++k) s += ri(tex2D(uXlat, float2(bx, (float(k * 32 + bc) + 0.5) / 96.0)).r * 255.0);\n"
+    "                float3 sp = uSepia[iclamp(idiv(s, 3) >> 2, 0, 63)];\n"
+    "                if (c == 0) sep.r = sp.r; else if (c == 1) sep.g = sp.g; else sep.b = sp.b;\n"
+    "            }\n"
+    "            o.rgb = sep;\n"
+    "        }\n"
+    "        int gam = ri(uM2Gamma);\n"
+    "        if (gam == 1) o.rgb = max((floor(o.rgb * 255.0 + 0.5) - 64.0) / 191.0, 0.0);\n"
+    "        else if (gam == 2) o.rgb = max((floor(o.rgb * 255.0 + 0.5) - uM2Black) / (255.0 - uM2Black), 0.0);\n"
+    "        if (rainbow != 0 && uBodyHue >= 0.0 && uBodyHue < 4.0 && uGrey < 0.5 && bloodRows < 3) {\n"
+    "            float3 c = o.rgb;\n"
+    "            float m = max(c.g, c.b);\n"
+    "            float s = (c.r - m) / max(c.r, 1e-3);\n"
+    "            float w = smoothstep(0.55, 0.75, s) * step(0.06, c.r) * (1.0 - smoothstep(0.15, 0.3, abs(c.g - c.b) / max(c.r, 1e-3)));\n"
+    "            o.rgb = lerp(c, float3(m) + (c.r - m) * rain, w);\n"
+    "        }\n"
+    "        o.rgb *= uFade;\n"
+    "    } else {\n"
+    "        if (uCull > 0.5 && (fl & DOUBLESIDED) == 0 && uPcCullSign * dot(nrm, world - uCamPos) < 0.0) discard;\n"
+    "        if (uClampUV < 0.5 && z > 4000.0) discard;\n"
+    "        float4 c;\n"
+    "        if ((fl & TEXTURED) != 0) {\n"
+    "            float2 sz = float2(rect.zw);\n"
+    "            if (uClampUV > 0.5) c = atlasSample(uLayers, vglAtlas, vglAtlasInv, clamp(uv, float2(0.5), sz - 0.5) / sz, fy);\n"
+    "            else c = atlasSample(uLayers, vglAtlas, vglAtlasInv, uv / sz, fy);\n"
+    "            if (c.a < 0.5) discard;\n"
+    "            int rainbow = ri(uRainbow);\n"
+    "            if (rainbow != 0 && rainbow != 3 && c.a > 0.95 && c.a < 0.999) c.rgb = lerp(c.rgb, c.rgb * rain, clamp((1.0 - c.a) * 51.0, 0.0, 1.0));\n"
+    "            int tint = ri(uPcTint);\n"
+    "            if (tint != 0)\n"
+    "                c.rgb = float3(float(tint & 31), float((tint >> 5) & 31), float((tint >> 10) & 31)) / 31.0 * max(c.r, max(c.g, c.b));\n"
+    "        } else {\n"
+    "            c = vColor / 255.0;\n"
+    "        }\n"
+    "        if (uPrepass > 0.5) return float4(0.0);\n"
+    "        if (uGrey > 0.5) {\n"
+    "            int L = int(floor((c.r + c.g + c.b) * 255.0 / 3.0 + 0.5));\n"
+    "            c.rgb = uSepia[iclamp(L >> 2, 0, 63)];\n"
+    "        }\n"
+    "        o = float4(c.rgb, ((fl & HALFALPHA) != 0 ? 127.0 / 255.0 : 1.0) * uFade);\n"
+    "    }\n"
+    "    int ramp = ri(uRamp);\n"
+    "    if (ramp >= 0) {\n"
+    "        float t = clamp(0.5 * dot(o.rgb, float3(0.299, 0.587, 0.114)) + 0.5 * max(o.r, max(o.g, o.b)), 0.0, 1.0) * 4.0;\n"
+    "        int k = imin(3, int(t));\n"
+    "        o.rgb = lerp(uRampStops[k], uRampStops[k + 1], t - float(k));\n"
+    "    }\n"
+    "    return o;\n"
+    "}\n";
+
+} // namespace
+
+const std::vector<CgShader>& cgShaders()
+{
+    // the most specific first (a source is matched to the first whose needles are all in it)
+    static const std::vector<CgShader> list = {
+        {"world vs", false, kWorldVsNeedles, kWorldVs, kWorldAttribs},
+        {"world fs", true, kWorldFsNeedles, kWorldFs, nullptr},
+        {"hud vs", false, kHudVsNeedles, kHudVs, kVidAttribs},
+        {"quad vs", false, kQuadVsNeedles, kQuadVs, kVidAttribs},
+        {"gallery vs", false, kGalleryVsNeedles, kGalleryVs, kVidAttribs},
+        {"full vs", false, kFullVsNeedles, kFullVs, kVidAttribs},
+        {"texture fs", true, kTexFsNeedles, kTexFs, nullptr},
+        {"ring fs", true, kRingFsNeedles, kRingFs, nullptr},
+        {"hud fs", true, kHudFsNeedles, kHudFs, nullptr},
+        {"remake bg fs", true, kRemakeBgNeedles, kRemakeBgFs, nullptr},
+        {"remake fg fs", true, kRemakeFgNeedles, kRemakeFgFs, nullptr},
+        {"gamma fs", true, kGammaFsNeedles, kGammaFs, nullptr},
+        {"gallery fs", true, kGalleryFsNeedles, kGalleryFs, nullptr},
+    };
+    return list;
+}
+
+const CgShader* cgFor(const char* glsl, bool fragment)
+{
+    if (!glsl) return nullptr;
+    for (const CgShader& s : cgShaders()) {
+        if (s.fragment != fragment) continue;
+        bool all = true;
+        for (const char* const* n = s.needles; *n && all; ++n) all = std::strstr(glsl, *n) != nullptr;
+        if (all) return &s;
+    }
+    return nullptr;
+}
+
+} // namespace hotd::vita
