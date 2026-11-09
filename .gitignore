@@ -18,3 +18,7 @@ __pycache__/
 # vita: the player's own game files and local tools, never committed
 /hotd.zip
 /useful_resources/
+/House of the Dead*/
+*.bin
+*.cue
+/private/
