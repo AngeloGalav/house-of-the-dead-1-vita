@@ -17,7 +17,7 @@ ARG MAME_TAG=mame0289
 ENV HOTD_DEPS=/opt/hotd-deps
 SHELL ["/bin/bash", "-o", "pipefail", "-c"]
 
-RUN apt-get update -qq && apt-get install -y -qq --no-install-recommends python3 unzip zip ca-certificates \
+RUN apt-get update -qq && apt-get install -y -qq --no-install-recommends python3 unzip zip vorbis-tools ca-certificates \
     && rm -rf /var/lib/apt/lists/*
 
 RUN git clone -q https://github.com/Rinnegatamante/vitaGL.git /tmp/vitagl \
