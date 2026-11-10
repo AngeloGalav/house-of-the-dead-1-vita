@@ -12,12 +12,14 @@ cp "$B/param.sfo" "$STAGE/sce_sys/"
 cp -r "$ROOT/vita/sce_sys/." "$STAGE/sce_sys/"
 cp -r "$ROOT/data" "$STAGE/data"
 # left out on the Vita:
-#   Chinese and Japanese: their fonts (13 MB; the game loads every font in data/fonts into RAM too) and texts. The
-#     language list is the files in data/lang, so they are gone from Options; a console set to them starts in English.
+#   Chinese, Japanese and Korean: their fonts (18 MB; the game loads every font in data/fonts into RAM too) and
+#     texts. The language list is the files in data/lang, so they are gone from Options; a console set to one of
+#     them starts in English.
 #   the button pictures of other controllers (the game draws its own glyphs where a picture is missing): the
 #     PlayStation sets alone
 rm -f "$STAGE/data/fonts/NotoSansSC-Bold.otf" "$STAGE/data/fonts/NotoSansJP-Bold.otf" \
-      "$STAGE/data/lang/zh.txt" "$STAGE/data/lang/ja.txt"
+      "$STAGE/data/fonts/NotoSansKR-Bold.otf" "$STAGE/data/lang/zh.txt" "$STAGE/data/lang/ja.txt" \
+      "$STAGE/data/lang/ko.txt"
 find "$STAGE/data/ui/prompts/kenney" -mindepth 1 -maxdepth 1 -type d ! -name playstation -exec rm -rf {} +
 find "$STAGE/data/ui/prompts/xelu" -mindepth 1 -maxdepth 1 -type d ! -name ps4 ! -name ps5 -exec rm -rf {} +
 cp "$ROOT/CHANGELOG.md" "$STAGE/CHANGELOG.md"
