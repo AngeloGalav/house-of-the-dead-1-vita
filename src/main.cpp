@@ -12100,6 +12100,13 @@ int main(int argc, char* argv[])
                     } else
                         pmPortraitState = 1;
                 } else if (pmPortraitState == 1) {
+#ifdef __vita__
+                    // vita: not made on the console (a Gallery with two chapters' worlds is ~100 MB of textures, more
+                    // than vitaGL has next to the game); pictures in the settings folder (a PC's pmportraits_*) are used
+                    SDL_Log("PC Mode portraits: not made on the Vita (the extras without pictures)");
+                    pmPortraitState = -1;
+                    pmPortraitFailed |= 1 << pmPortraitSet;
+#else
                     std::string gerr;
                     game::Gallery::Paths gp;
                     if (arcadeRegions(gerr)) {
@@ -12117,6 +12124,7 @@ int main(int argc, char* argv[])
                         pmPortraitState = -1;
                         pmPortraitFailed |= 1 << pmPortraitSet;
                     }
+#endif
                 } else if (pmPortraitState == 2) {
                     std::vector<uint8_t> big, small;
                     const int ch = pmPortraitCh++;
