@@ -45,12 +45,12 @@ int entryOf(uint32_t addr)
 
 bool ArcadePaletteFx::load(const std::string& regionsDir, std::string& err)
 {
-    return readFile(regionsDir + "/maincpu.bin", maincpu_, err);
+    return readShared(regionsDir + "/maincpu.bin", maincpu_, err);
 }
 
 uint16_t ArcadePaletteFx::rom16(uint32_t a) const
 {
-    return a + 2 <= maincpu_.size() ? uint16_t(maincpu_[a] | maincpu_[a + 1] << 8) : 0;
+    return a + 2 <= (*maincpu_).size() ? uint16_t((*maincpu_)[a] | (*maincpu_)[a + 1] << 8) : 0;
 }
 
 // maincpu 0x25310 (called from 0x1DE4 once per frame)

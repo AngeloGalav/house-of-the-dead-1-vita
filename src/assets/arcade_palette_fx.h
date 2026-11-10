@@ -3,6 +3,8 @@
 // 984-1021 and 959. The picture shows the previous frame's values. Verified against 2630 MAME dumps (palette and work RAM).
 #pragma once
 
+#include "assets/assets.h"
+
 #include <cstdint>
 #include <string>
 #include <vector>
@@ -12,7 +14,7 @@ namespace hotd {
 class ArcadePaletteFx {
 public:
     bool load(const std::string& regionsDir, std::string& err);
-    bool loaded() const { return !maincpu_.empty(); }
+    bool loaded() const { return !maincpu_->empty(); }
 
     // Game state the routine reads besides the frame counter: the stage byte (work RAM 0x51F9D1; 0-3 = Chapters 1-4) and
     // four event flags (0x51E982, 0x51E9A1, 0x51E9B2, 0x51E9B3), 0 outside their scenes.
@@ -24,7 +26,7 @@ public:
 
 private:
     uint16_t rom16(uint32_t a) const;
-    std::vector<uint8_t> maincpu_;
+    SharedBytes maincpu_ = noBytes();   // (shared: assets.h readShared)
 };
 
 } // namespace hotd

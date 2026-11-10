@@ -211,4 +211,11 @@ std::vector<DrawItem> resolveScene(const StageData* const stages[kSourceCount], 
 bool readFile(const std::string& path, std::vector<uint8_t>& out, std::string& err);
 bool fileExists(const std::string& path);
 
+// A read-only file shared by every loader that reads it (the arcade ROM regions: main_data.bin and polygons.bin are
+// 32 MB each, read by the scene loader, the animations, the palette effects and the Gallery): one copy in memory while
+// any of them holds it (vita: the console's memory could not hold one per reader). Keyed by the path, size and date
+using SharedBytes = std::shared_ptr<const std::vector<uint8_t>>;
+SharedBytes noBytes();   // an empty one (a member's value before its load)
+bool readShared(const std::string& path, SharedBytes& out, std::string& err);
+
 } // namespace hotd

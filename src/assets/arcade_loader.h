@@ -85,7 +85,8 @@ private:
     ArcadeConfig cfg_;
     bool available_ = false;
     std::string status_;
-    std::vector<uint8_t> maincpu_, mainData_, polygons_, textures_;
+    // (shared: assets.h readShared)
+    SharedBytes maincpu_ = noBytes(), mainData_ = noBytes(), polygons_ = noBytes(), textures_ = noBytes();
     // texture set tags per stage and model -> set index, from cfg_.texsetFile (or built-in defaults)
     std::vector<std::string> stageTags_[4];
     std::map<uint32_t, int> modelSet_[4];

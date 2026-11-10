@@ -87,14 +87,14 @@ const std::string& CreatureAnimations::motionName(int motion) const
 
 bool CreatureAnimations::load(const std::string& regionsDir, std::string& err)
 {
-    if (!readFile(regionsDir + "/maincpu.bin", maincpu_, err) || !readFile(regionsDir + "/main_data.bin", mainData_, err))
+    if (!readShared(regionsDir + "/maincpu.bin", maincpu_, err) || !readShared(regionsDir + "/main_data.bin", mainData_, err))
         return false;
     // name tables: pointers (maincpu addresses) to zero-terminated strings, one per creature type / motion
     auto names = [&](uint32_t table, int n, std::vector<std::string>& out) {
         out.assign(n, {});
         for (int i = 0; i < n; ++i) {
-            uint32_t p = rd32(maincpu_, table + 4 * size_t(i));
-            while (p < maincpu_.size() && maincpu_[p] && out[i].size() < 64) out[i] += char(maincpu_[p++]);
+            uint32_t p = rd32((*maincpu_), table + 4 * size_t(i));
+            while (p < (*maincpu_).size() && (*maincpu_)[p] && out[i].size() < 64) out[i] += char((*maincpu_)[p++]);
         }
     };
     names(kBodyNames, kTypes, bodyNames_);
@@ -103,45 +103,45 @@ bool CreatureAnimations::load(const std::string& regionsDir, std::string& err)
     skeletons_.assign(kTypes, {});
     for (int t = 0; t < kTypes; ++t) {
         Skeleton& s = skeletons_[t];
-        s.joints = int(rd32(maincpu_, kJointCounts + 4 * t));
+        s.joints = int(rd32((*maincpu_), kJointCounts + 4 * t));
         std::function<void(uint32_t, int, int)> node = [&](uint32_t a, int parent, int depth) {
-            if (a + 0x1C > maincpu_.size() || depth > 32 || s.nodes.size() > 64) return;
+            if (a + 0x1C > (*maincpu_).size() || depth > 32 || s.nodes.size() > 64) return;
             SkeletonNode n;
-            n.model = rd32(maincpu_, a);
-            for (int i = 0; i < 3; ++i) std::memcpy(&n.offset[i], maincpu_.data() + a + 4 + 4 * i, 4);
-            n.flag = rd32(maincpu_, a + 0x10);
-            n.joint = int(rd32(maincpu_, a + 0x14));
+            n.model = rd32((*maincpu_), a);
+            for (int i = 0; i < 3; ++i) std::memcpy(&n.offset[i], (*maincpu_).data() + a + 4 + 4 * i, 4);
+            n.flag = rd32((*maincpu_), a + 0x10);
+            n.joint = int(rd32((*maincpu_), a + 0x14));
             n.parent = parent;
             n.mirror = (n.flag & 1) != 0;
             // part_init: side flags bit 5 = ((role == 1 ? b : ~b) & 1) for the root's children, inherited below; the
             // parts with bit 5 clear take the second motion's angles
             if (depth == 1) {
-                const uint8_t b = t < int(maincpu_.size()) - int(kFirstSide) ? maincpu_[kFirstSide + size_t(t)] : 0;
+                const uint8_t b = t < int((*maincpu_).size()) - int(kFirstSide) ? (*maincpu_)[kFirstSide + size_t(t)] : 0;
                 n.second = (((n.joint == 1 ? b : uint8_t(~b)) & 1) == 0);
             } else {
                 n.second = parent >= 0 && s.nodes[size_t(parent)].second;
             }
-            const uint32_t kids = rd32(maincpu_, a + 0x18);
+            const uint32_t kids = rd32((*maincpu_), a + 0x18);
             if (n.joint < 0 || n.joint >= s.joints || kids > 16) return;
             const int me = int(s.nodes.size());
             s.nodes.push_back(n);
-            for (uint32_t i = 0; i < kids; ++i) node(rd32(maincpu_, a + 0x1C + 4 * i), me, depth + 1);
+            for (uint32_t i = 0; i < kids; ++i) node(rd32((*maincpu_), a + 0x1C + 4 * i), me, depth + 1);
         };
-        if (const uint32_t root = rd32(maincpu_, kSkeletons + 4 * t); root && s.joints > 0 && s.joints < 64) node(root, -1, 0);
+        if (const uint32_t root = rd32((*maincpu_), kSkeletons + 4 * t); root && s.joints > 0 && s.joints < 64) node(root, -1, 0);
     }
     // motions: pointer 0x06xxxxxx = main_data upper half, 0x02xxxxxx = main_data, else maincpu
     motions_.assign(kMotions, {});
     for (int m = 0; m < kMotions; ++m) {
         Motion& mo = motions_[m];
-        const uint32_t p = rd32(maincpu_, kMotionPtrs + 4 * m);
-        mo.frames = int(rd32(maincpu_, kMotionLens + 4 * m));
-        const std::vector<uint8_t>* buf = &maincpu_;
+        const uint32_t p = rd32((*maincpu_), kMotionPtrs + 4 * m);
+        mo.frames = int(rd32((*maincpu_), kMotionLens + 4 * m));
+        const std::vector<uint8_t>* buf = &(*maincpu_);
         size_t off = p;
-        if (p >> 24 == 6) { buf = &mainData_; off = p - 0x06000000u + 0x1000000u; }
-        else if (p >> 24 == 2) { buf = &mainData_; off = p - 0x02000000u; }
+        if (p >> 24 == 6) { buf = &(*mainData_); off = p - 0x06000000u + 0x1000000u; }
+        else if (p >> 24 == 2) { buf = &(*mainData_); off = p - 0x02000000u; }
         // joint count from the size: frames * record size, padded to 16 bytes, fits exactly one count
         if (m + 1 < kMotions) {
-            const uint32_t q = rd32(maincpu_, kMotionPtrs + 4 * (m + 1));
+            const uint32_t q = rd32((*maincpu_), kMotionPtrs + 4 * (m + 1));
             if (q >> 24 == p >> 24 && q > p)
                 for (int j = 1; j < 64; ++j)
                     if ((uint64_t(mo.frames) * recordSize(j) + 15) / 16 * 16 == q - p) { mo.joints = j; break; }
@@ -151,7 +151,7 @@ bool CreatureAnimations::load(const std::string& regionsDir, std::string& err)
             continue;
         }
         mo.data = buf->data() + off;
-        mo.mirrored = kMirrored + size_t(m) < maincpu_.size() && maincpu_[kMirrored + size_t(m)] != 0;
+        mo.mirrored = kMirrored + size_t(m) < (*maincpu_).size() && (*maincpu_)[kMirrored + size_t(m)] != 0;
     }
     return true;
 }
@@ -168,8 +168,8 @@ int CreatureAnimations::nodeOfRole(int type, int role) const
 int CreatureAnimations::partClass(int type, int role, int byte) const
 {
     const size_t a = kPartRoles + size_t(type) * 0xF8 + size_t(role) * 8 + size_t(byte & 7);
-    if (type < 0 || type >= kTypes || role < 0 || role >= 31 || a >= maincpu_.size()) return -1;
-    return int8_t(maincpu_[a]);
+    if (type < 0 || type >= kTypes || role < 0 || role >= 31 || a >= (*maincpu_).size()) return -1;
+    return int8_t((*maincpu_)[a]);
 }
 
 const int16_t* CreatureAnimations::angles(int motion, int frame) const

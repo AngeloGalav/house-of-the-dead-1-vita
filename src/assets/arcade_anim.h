@@ -7,6 +7,8 @@
 // so the same matrices pose both.
 #pragma once
 
+#include "assets/assets.h"
+
 #include <cstdint>
 #include <string>
 #include <vector>
@@ -44,8 +46,8 @@ class CreatureAnimations {
 public:
     bool load(const std::string& regionsDir, std::string& err);
     bool loaded() const { return !skeletons_.empty(); }
-    const std::vector<uint8_t>& mainData() const { return mainData_; }
-    const std::vector<uint8_t>& maincpu() const { return maincpu_; }   // (the Gallery's damage / blood tables)
+    const std::vector<uint8_t>& mainData() const { return *mainData_; }
+    const std::vector<uint8_t>& maincpu() const { return *maincpu_; }   // (the Gallery's damage / blood tables)
 
     int typeCount() const { return int(skeletons_.size()); }
     const Skeleton& skeleton(int type) const { return skeletons_[type]; }   // nodes empty if the type has none
@@ -78,7 +80,7 @@ private:
     const int16_t* angles(int motion, int frame) const;   // 3 per joint
     const float* root(int motion, int frame) const;       // x, y, z
 
-    std::vector<uint8_t> maincpu_, mainData_;
+    SharedBytes maincpu_ = noBytes(), mainData_ = noBytes();   // (shared: assets.h readShared)
     std::vector<Skeleton> skeletons_;
     std::vector<Motion> motions_;
     std::vector<std::string> bodyNames_, motionNames_;

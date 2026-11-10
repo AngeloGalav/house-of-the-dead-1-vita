@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <filesystem>
 #include <fstream>
+#include <mutex>
 #include <set>
 
 namespace hotd {
@@ -124,6 +125,34 @@ bool readFile(const std::string& path, std::vector<uint8_t>& out, std::string& e
         err = "can't read " + path;
         return false;
     }
+    return true;
+}
+
+SharedBytes noBytes()
+{
+    static const SharedBytes empty = std::make_shared<const std::vector<uint8_t>>();
+    return empty;
+}
+
+bool readShared(const std::string& path, SharedBytes& out, std::string& err)
+{
+    static std::mutex lock;
+    static std::map<std::string, std::weak_ptr<const std::vector<uint8_t>>> cache;
+    std::error_code ec;
+    const std::filesystem::path fp(path);
+    const auto size = std::filesystem::file_size(fp, ec);
+    const auto when = ec ? 0 : std::filesystem::last_write_time(fp, ec).time_since_epoch().count();
+    const std::string key = path + "|" + std::to_string(ec ? 0 : uint64_t(size)) + "|" + std::to_string(int64_t(when));
+    std::lock_guard<std::mutex> g(lock);
+    if (auto it = cache.find(key); it != cache.end())
+        if (SharedBytes hit = it->second.lock()) {
+            out = std::move(hit);
+            return true;
+        }
+    auto bytes = std::make_shared<std::vector<uint8_t>>();
+    if (!readFile(path, *bytes, err)) return false;
+    out = bytes;
+    cache[key] = out;
     return true;
 }
 

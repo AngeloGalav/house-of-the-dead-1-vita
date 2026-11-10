@@ -155,14 +155,14 @@ std::vector<std::string> ArcadeSource::romStageTags(int stage) const
     constexpr uint32_t kAreaLists = 0xAB0B0;
     std::vector<uint32_t> starts;
     for (uint32_t c = 0; c < 5; ++c)
-        starts.push_back(rd32(maincpu_, kAreaLists + c * 4));
+        starts.push_back(rd32((*maincpu_), kAreaLists + c * 4));
     auto listOf = [&](uint32_t c) {
         std::vector<int> out;
         uint32_t end = kAreaLists;
         for (uint32_t s : starts)
             if (s > starts[c] && s < end) end = s;
         for (uint32_t p = starts[c]; p < end; p += 4) {
-            const uint32_t a = rd32(maincpu_, p);
+            const uint32_t a = rd32((*maincpu_), p);
             if (a >= 1 && a <= 12) out.push_back(int(a));
         }
         return out;
@@ -198,11 +198,11 @@ std::vector<std::string> ArcadeSource::romStageTags(int stage) const
 
 bool ArcadeSource::loadRegions(std::string& err)
 {
-    if (!polygons_.empty()) return true;
-    const bool ok = readFile(cfg_.regionsDir + "/maincpu.bin", maincpu_, err) &&
-                    readFile(cfg_.regionsDir + "/main_data.bin", mainData_, err) &&
-                    readFile(cfg_.regionsDir + "/polygons.bin", polygons_, err) &&
-                    readFile(cfg_.regionsDir + "/textures.bin", textures_, err);
+    if (!(*polygons_).empty()) return true;
+    const bool ok = readShared(cfg_.regionsDir + "/maincpu.bin", maincpu_, err) &&
+                    readShared(cfg_.regionsDir + "/main_data.bin", mainData_, err) &&
+                    readShared(cfg_.regionsDir + "/polygons.bin", polygons_, err) &&
+                    readShared(cfg_.regionsDir + "/textures.bin", textures_, err);
     if (ok) loadNames();
     return ok;
 }
@@ -221,7 +221,7 @@ std::vector<std::string> arcadeObjectNames(const std::vector<uint8_t>& mainData)
     return out;
 }
 
-void ArcadeSource::loadNames() { names_ = arcadeObjectNames(mainData_); }
+void ArcadeSource::loadNames() { names_ = arcadeObjectNames((*mainData_)); }
 
 // Color translation tables as the game builds them when it loads area n (docs/formats.md §19): the startup generator at
 // maincpu 0x1180 for every base value, then the odd rows 1-27 from the area's row list (maincpu 0xA99A0[n] -> 14 pointers to
@@ -244,7 +244,7 @@ void ArcadeSource::buildColorXlat(int n, const std::vector<std::pair<int, int>>&
             for (int ch = 0; ch < 3; ++ch) put(ch, b, l, int(m * 255.0f));
     }
     float k;
-    const uint32_t kBits = rd32(maincpu_, 0xA831C);
+    const uint32_t kBits = rd32((*maincpu_), 0xA831C);
     std::memcpy(&k, &kBits, 4);
     // bugs2 (GitHub #28, red pixels on the Chapter 1 wall weapons): the row library's white ramps (entries 5-10, 38, 68,
     // 100) end before brightness 63: they reach white at 56-57 (entry 38: 51-52), then hold marker bytes, not colours
@@ -253,28 +253,28 @@ void ArcadeSource::buildColorXlat(int n, const std::vector<std::pair<int, int>>&
     // 76 at shades 14-15: brightness 58-62) then took the marker red, which the cabinets do not show and the PC port's
     // own textures of the same models (white blades) do not have. Such a row's steps after the ramp keep its last colour
     auto rampEnd = [&](size_t p) {
-        auto lum = [&](int l) { return 299 * maincpu_[p + size_t(l) * 3] + 587 * maincpu_[p + size_t(l) * 3 + 1] + 114 * maincpu_[p + size_t(l) * 3 + 2]; };
+        auto lum = [&](int l) { return 299 * (*maincpu_)[p + size_t(l) * 3] + 587 * (*maincpu_)[p + size_t(l) * 3 + 1] + 114 * (*maincpu_)[p + size_t(l) * 3 + 2]; };
         for (int l = 48; l < 64; ++l) {
-            const bool white = maincpu_[p + size_t(l - 1) * 3] >= 0xF0 && maincpu_[p + size_t(l - 1) * 3 + 1] >= 0xF0 &&
-                               maincpu_[p + size_t(l - 1) * 3 + 2] >= 0xF0;
+            const bool white = (*maincpu_)[p + size_t(l - 1) * 3] >= 0xF0 && (*maincpu_)[p + size_t(l - 1) * 3 + 1] >= 0xF0 &&
+                               (*maincpu_)[p + size_t(l - 1) * 3 + 2] >= 0xF0;
             if (white && lum(l) * 10 < lum(l - 1) * 6) return l;
         }
         return 64;
     };
-    const size_t list = rd32(maincpu_, 0xA99A0 + size_t(n) * 4);
+    const size_t list = rd32((*maincpu_), 0xA99A0 + size_t(n) * 4);
     for (int i = 0; i < 14; ++i) {
-        const size_t p = rd32(maincpu_, list + size_t(i) * 4);
+        const size_t p = rd32((*maincpu_), list + size_t(i) * 4);
         const int end = rampEnd(p);
         for (int l = 0; l < 64; ++l)
-            for (int ch = 0; ch < 3; ++ch) put(ch, 1 + 2 * i, l, int(float(maincpu_[p + size_t(std::min(l, end - 1)) * 3 + ch]) * k));
+            for (int ch = 0; ch < 3; ++ch) put(ch, 1 + 2 * i, l, int(float((*maincpu_)[p + size_t(std::min(l, end - 1)) * 3 + ch]) * k));
     }
     // single-row loads (maincpu 0x13F20: row library at 0xE211, 192 bytes per entry, copied unscaled)
     for (auto [row, entry] : rowSwaps) {
         const size_t p = 0xE211 + size_t(entry) * 192;
-        if (row < 1 || row > 31 || p + 192 > maincpu_.size()) continue;
+        if (row < 1 || row > 31 || p + 192 > (*maincpu_).size()) continue;
         const int end = rampEnd(p);
         for (int l = 0; l < 64; ++l)
-            for (int ch = 0; ch < 3; ++ch) put(ch, row, l, maincpu_[p + size_t(std::min(l, end - 1)) * 3 + ch]);
+            for (int ch = 0; ch < 3; ++ch) put(ch, row, l, (*maincpu_)[p + size_t(std::min(l, end - 1)) * 3 + ch]);
     }
 }
 
@@ -290,7 +290,7 @@ bool ArcadeSource::buildTextureRam(int n, std::vector<uint8_t>& out, std::string
     if (n < 1 || n > 12) { err = "texture area block must be 1-12"; return false; }
     constexpr size_t kBlock = 0x100000, kTileTable = 0xC1610, kRam1 = 0x200000;
     out.assign(0x400000, 0);
-    auto copy = [&](size_t dst, size_t src, size_t len) { std::memcpy(out.data() + dst, mainData_.data() + src, len); };
+    auto copy = [&](size_t dst, size_t src, size_t len) { std::memcpy(out.data() + dst, (*mainData_).data() + src, len); };
     // rect_copy_512(src, dst, x0, y0, x1, y1)
     auto rect = [&](size_t src, size_t dst, size_t x0, size_t y0, size_t x1, size_t y1) {
         for (size_t y = y0; y <= y1; ++y)
@@ -316,10 +316,10 @@ bool ArcadeSource::buildTextureRam(int n, std::vector<uint8_t>& out, std::string
     // 8 tiles of 128 x 128 texels (8 KB, 128 bytes per RAM row) into RAM 0's x 0-255, y 0-511, row-major 2 x 4;
     // tile addresses (CPU 0x02Exxxxx) per area block from maincpu 0xC1610
     for (int k = 0; k < 8; ++k) {
-        const uint32_t addr = rd32(maincpu_, kTileTable + (size_t(n - 1) * 8 + k) * 4);
+        const uint32_t addr = rd32((*maincpu_), kTileTable + (size_t(n - 1) * 8 + k) * 4);
         if (addr == 0) continue;   // no tile in this slot (texture_area_extra_upload skips it)
         size_t src = addr - 0x02000000;
-        if (src + 0x2000 > mainData_.size()) { err = "bad texture tile address"; return false; }
+        if (src + 0x2000 > (*mainData_).size()) { err = "bad texture tile address"; return false; }
         for (int r = 0; r < 64; ++r) copy((size_t(k / 2) * 64 + r) * 0x400 + (k % 2) * 0x80, src + size_t(r) * 0x80, 0x80);
     }
     return true;
@@ -380,7 +380,7 @@ bool ArcadeSource::loadTextureSet(int stage, int setIndex, const std::string& ta
     }
     out.luma.resize(128 * 128);
     for (size_t i = 0; i < out.luma.size(); ++i)
-        out.luma[i] = mainData_[kLumaTable + i];
+        out.luma[i] = (*mainData_)[kLumaTable + i];
     // color translation RAM: red, green, blue tables 0x4000 bytes apart, [base * 256 + brightness], low byte = output
     out.xlat.resize(3 * 32 * 256);
     for (int c = 0; c < 3; ++c)
@@ -405,19 +405,19 @@ bool ArcadeSource::loadTextureSet(int stage, int setIndex, const std::string& ta
                 if (stageTags_[s][i].rfind("rom:", 0) == 0) loads.push_back({std::atoi(stageTags_[s][i].c_str() + 4), 500});
         loads.push_back({romArea, 500});
         for (auto [rec, at] : loads) {
-            size_t p = rd32(maincpu_, kPaletteRecords + size_t(rec) * 4);
-            size_t count = rd16(maincpu_, p);
+            size_t p = rd32((*maincpu_), kPaletteRecords + size_t(rec) * 4);
+            size_t count = rd16((*maincpu_), p);
             for (size_t i = 0; i < count && 0x1000 + at + i < palette.size(); ++i)
-                palette[0x1000 + at + i] = rd16(maincpu_, p + 2 + 2 * i);
+                palette[0x1000 + at + i] = rd16((*maincpu_), p + 2 + 2 * i);
         }
         // effect colors (maincpu 0x24D70, called after every record load): record at 0xA35C8 written downward from entry 1023.
         // About 30 of these 100 entries are then animated by the script copied from 0xA35CC (not emulated: initial values).
         constexpr size_t kEffectRecord = 0xA35C8;
-        const size_t effectCount = rd16(maincpu_, kEffectRecord);
+        const size_t effectCount = rd16((*maincpu_), kEffectRecord);
         for (size_t i = 0; i < effectCount && i < 1024; ++i)
-            palette[0x1000 + 1023 - i] = rd16(maincpu_, kEffectRecord + 2 + 2 * i);
+            palette[0x1000 + 1023 - i] = rd16((*maincpu_), kEffectRecord + 2 + 2 * i);
         // entry 211: the routine at maincpu 0x24E90 stores a constant there (the immediate of its `lda` at 0x24F18)
-        palette[0x1000 + 211] = uint16_t(rd32(maincpu_, 0x24F1C) & 0xFFFF);
+        palette[0x1000 + 211] = uint16_t(rd32((*maincpu_), 0x24F1C) & 0xFFFF);
         // Entries 924-1023 from the set's dump, if there is one (starting values; the animated ones, 959 and 984-1021, are
         // replaced every frame by ArcadePaletteFx, formats.md §24). Whether the ROM alone gives the rest: not checked yet.
         std::vector<uint8_t> dumpPal;
@@ -462,7 +462,7 @@ std::unique_ptr<StageData> ArcadeSource::loadStage(int stage, std::string& err)
             l.dir[1] = -1.0f;
             l.dir[2] = 0.0f;
             for (int i = 0; i < 32; ++i) {
-                const uint32_t w = i < 31 ? rd32(maincpu_, 0x7A0 + size_t(i) * 8) : 0xFF00u;
+                const uint32_t w = i < 31 ? rd32((*maincpu_), 0x7A0 + size_t(i) * 8) : 0xFF00u;
                 l.diffuse[i] = float(w & 0xFF);
                 l.ambient[i] = float((w >> 8) & 0xFF);
                 l.specScale[i] = float((w >> 16) & 0xFF);   // entries 12 / 13 (and 28 / 29): 255, control 1 / 3
@@ -508,22 +508,22 @@ std::unique_ptr<StageData> ArcadeSource::loadStage(int stage, std::string& err)
     }
 
     // draw zones (with them, the zone decides between alternate states, so none is dropped below)
-    const size_t zl = rd32(maincpu_, kZoneListPtrs + 4 * size_t(stage));
-    for (int z = 0; z < kMaxZones && zl + size_t(z + 1) * kZoneListSize <= maincpu_.size(); ++z) {
+    const size_t zl = rd32((*maincpu_), kZoneListPtrs + 4 * size_t(stage));
+    for (int z = 0; z < kMaxZones && zl + size_t(z + 1) * kZoneListSize <= (*maincpu_).size(); ++z) {
         std::vector<int> list;
-        for (int k = 0; k < kZoneListSize && maincpu_[zl + size_t(z) * kZoneListSize + size_t(k)] != 0xFF; ++k)
-            list.push_back(maincpu_[zl + size_t(z) * kZoneListSize + size_t(k)]);
+        for (int k = 0; k < kZoneListSize && (*maincpu_)[zl + size_t(z) * kZoneListSize + size_t(k)] != 0xFF; ++k)
+            list.push_back((*maincpu_)[zl + size_t(z) * kZoneListSize + size_t(k)]);
         out->zoneLists.push_back(std::move(list));
     }
     // placements (24 bytes: id, x, y, z, flag, pointer; ends with 0xFFFFFFFF)
     int index = 0;
-    for (size_t p = kPlacementTables[stage]; rd32(maincpu_, p) != 0xFFFFFFFF; p += 24, ++index) {
+    for (size_t p = kPlacementTables[stage]; rd32((*maincpu_), p) != 0xFFFFFFFF; p += 24, ++index) {
         Placement pl;
         pl.romIndex = index;
-        pl.id = pl.modelKey = rd32(maincpu_, p);
-        pl.pos[0] = rdf(maincpu_, p + 4);
-        pl.pos[1] = rdf(maincpu_, p + 8);
-        pl.pos[2] = rdf(maincpu_, p + 12);
+        pl.id = pl.modelKey = rd32((*maincpu_), p);
+        pl.pos[0] = rdf((*maincpu_), p + 4);
+        pl.pos[1] = rdf((*maincpu_), p + 8);
+        pl.pos[2] = rdf((*maincpu_), p + 12);
         // world_draw_task (0x4B300) turns three placements after their translation (copro 0x12): Chapter 1 indices
         // 0x37 / 0x47 by copro 0x15 (rotate Y) 0x4000, Chapter 2 index 0x1B by copro 0x16 (rotate Z) 0x4000. 90 degrees
         // as Tgp::rot turns the matrix rows: 0x15 (x, y, z) -> (x c - z s, y, x s + z c), 0x16 -> (x c + y s, y c - x s, z).
@@ -542,7 +542,7 @@ std::unique_ptr<StageData> ArcadeSource::loadStage(int stage, std::string& err)
         if (!alternate) out->placements.push_back(pl);
     }
 
-    const size_t polyWords = polygons_.size() / 4;
+    const size_t polyWords = (*polygons_).size() / 4;
     // models: the placed ones and the sky models (drawn around the camera, not placed)
     std::vector<uint32_t> keys;
     for (const Placement& pl : out->placements) keys.push_back(pl.modelKey);
@@ -551,13 +551,13 @@ std::unique_ptr<StageData> ArcadeSource::loadStage(int stage, std::string& err)
         for (const StageData::Sky& sky : list) keys.push_back(sky.modelKey);
     for (uint32_t key : keys) {
         if (out->models.count(key)) continue;
-        if (kModelTable + size_t(key) * 16 + 16 > mainData_.size()) continue;   // (a generated model's key: kGunOnlyKey)
+        if (kModelTable + size_t(key) * 16 + 16 > (*mainData_).size()) continue;   // (a generated model's key: kGunOnlyKey)
         Model& model = out->models[key];
         model.key = key;
         if (key < names_.size()) model.name = names_[key];
         size_t rec = kModelTable + size_t(key) * 16;
-        uint32_t tpa = rd32(mainData_, rec), tha = rd32(mainData_, rec + 4), obj = rd32(mainData_, rec + 8);
-        uint32_t links = rd32(mainData_, rec + 12);
+        uint32_t tpa = rd32((*mainData_), rec), tha = rd32((*mainData_), rec + 4), obj = rd32((*mainData_), rec + 8);
+        uint32_t links = rd32((*mainData_), rec + 12);
         if (!(obj & 0x800000)) continue;
         size_t addr = obj & 0x7FFFFF;
         if (addr + 7 > polyWords) continue;
@@ -566,7 +566,7 @@ std::unique_ptr<StageData> ArcadeSource::loadStage(int stage, std::string& err)
         model.preferredVariant =
             setIt != modelSet_[stage].end() && setIt->second < int(out->textureSets.size()) ? setIt->second : 0;
         if (auto vi = modelValid_[stage].find(key); vi != modelValid_[stage].end()) model.validVariants = vi->second;
-        buildMeshes(stage, polygons_, addr, tpa, tha, links, model);
+        buildMeshes(stage, (*polygons_), addr, tpa, tha, links, model);
         model.computeBounds();
     }
     // generated skins (decompilation.md "World drawing"): template models, the caller moves their corners (rebuildSkin)
@@ -588,11 +588,11 @@ std::unique_ptr<StageData> ArcadeSource::loadStage(int stage, std::string& err)
     if (auto g = out->models.find(kPlayerGunHand); g != out->models.end() && !out->models.count(kGunOnlyKey)) {
         std::set<std::array<uint16_t, 5>> skin;   // the empty hand's rectangles (x, y, w, h, sheet)
         const size_t rec = kModelTable + size_t(kPlayerEmptyHand) * 16;
-        const uint32_t obj = rd32(mainData_, rec + 8);
+        const uint32_t obj = rd32((*mainData_), rec + 8);
         if ((obj & 0x800000) && (obj & 0x7FFFFF) + 7 <= polyWords) {
             Model empty;
             empty.preferredVariant = g->second.preferredVariant;
-            buildMeshes(stage, polygons_, obj & 0x7FFFFF, rd32(mainData_, rec), rd32(mainData_, rec + 4), rd32(mainData_, rec + 12), empty);
+            buildMeshes(stage, (*polygons_), obj & 0x7FFFFF, rd32((*mainData_), rec), rd32((*mainData_), rec + 4), rd32((*mainData_), rec + 12), empty);
             for (const Mesh& m : empty.meshes)
                 for (const Vertex& v : m.vertices)
                     skin.insert({v.rect[0], v.rect[1], v.rect[2], v.rect[3], uint16_t(v.layer & 1)});
@@ -640,7 +640,7 @@ bool ArcadeSource::skinInfo(int type, Skin& out, int which)
     auto role = [&](uint8_t r) {   // the last node of the type with this role byte (later draws overwrite the matrix)
         int found = -1;
         for (int n = 0; n < 31; ++n)
-            if (maincpu_[kSkinNodeRole + size_t(type) * 0xF8 + size_t(n) * 8] == r) found = n;
+            if ((*maincpu_)[kSkinNodeRole + size_t(type) * 0xF8 + size_t(n) * 8] == r) found = n;
         return found;
     };
     if (which == 1) {
@@ -655,40 +655,40 @@ bool ArcadeSource::skinInfo(int type, Skin& out, int which)
         out.nodeA = role(14);
         out.nodeB = role(13);
         if (out.nodeA < 0 || out.nodeB < 0) return false;
-        out.words.assign(maincpu_.begin() + 0x21640, maincpu_.begin() + 0x21640 + 27 * 4);
+        out.words.assign((*maincpu_).begin() + 0x21640, (*maincpu_).begin() + 0x21640 + 27 * 4);
         out.corners.clear();
         out.vertex.clear();
         for (int i = 0; i < 2; ++i) {
-            const V3 c = rdv(maincpu_, 0x21770 / 4 + size_t(i) * 3);
+            const V3 c = rdv((*maincpu_), 0x21770 / 4 + size_t(i) * 3);
             out.corners.push_back({c.x, c.y, c.z});
-            out.vertex.push_back(int32_t(rd32(maincpu_, 0x217C0 + 4 * size_t(rd32(maincpu_, 0x217E8 + 4 * size_t(i))))));
+            out.vertex.push_back(int32_t(rd32((*maincpu_), 0x217C0 + 4 * size_t(rd32((*maincpu_), 0x217E8 + 4 * size_t(i))))));
         }
         out.sharedVertex = out.sharedCopy = -2;
         return true;
     }
-    const int skin = int16_t(rd16(maincpu_, kSkinByType + 2 * size_t(type)));
+    const int skin = int16_t(rd16((*maincpu_), kSkinByType + 2 * size_t(type)));
     if (skin < 0 || skin >= kSkinCount) return false;
     out.skin = skin;
-    out.polygons = int(rd32(mainData_, kSkinPolygonCount + 4 * size_t(skin)));
-    out.texPoint = rd32(maincpu_, kSkinHeader + 8 * size_t(type));
-    out.texHeader = rd32(maincpu_, kSkinHeader + 8 * size_t(type) + 4);
+    out.polygons = int(rd32((*mainData_), kSkinPolygonCount + 4 * size_t(skin)));
+    out.texPoint = rd32((*maincpu_), kSkinHeader + 8 * size_t(type));
+    out.texHeader = rd32((*maincpu_), kSkinHeader + 8 * size_t(type) + 4);
     if (out.texPoint == 0xFFFFFFFF || out.polygons <= 0 || out.polygons > 30) return false;
     // the part-draw routines save the matrices by this byte per type and node (8: corners, 9: the skin itself)
     out.nodeA = role(8);
     out.nodeB = role(9);
     if (out.nodeA < 0 || out.nodeB < 0) return false;
     const size_t tmpl = kSkinTemplates + size_t(skin) * 0x640;
-    out.words.assign(mainData_.begin() + ptrdiff_t(tmpl), mainData_.begin() + ptrdiff_t(tmpl + (size_t(out.polygons) * 10 + 7) * 4));
+    out.words.assign((*mainData_).begin() + ptrdiff_t(tmpl), (*mainData_).begin() + ptrdiff_t(tmpl + (size_t(out.polygons) * 10 + 7) * 4));
     out.corners.clear();
     out.vertex.clear();
     for (int i = 0; i < out.polygons / 2; ++i) {
-        const V3 c = rdv(mainData_, (kSkinCorners + size_t(skin) * 0x90) / 4 + size_t(i) * 3);
+        const V3 c = rdv((*mainData_), (kSkinCorners + size_t(skin) * 0x90) / 4 + size_t(i) * 3);
         out.corners.push_back({c.x, c.y, c.z});
-        const int m = int(rd32(mainData_, kSkinCornerMap + size_t(skin) * 0x30 + size_t(i) * 4));
-        out.vertex.push_back(int(rd32(mainData_, kSkinVertexMap + size_t(skin) * 0x60 + size_t(m) * 4)));
+        const int m = int(rd32((*mainData_), kSkinCornerMap + size_t(skin) * 0x30 + size_t(i) * 4));
+        out.vertex.push_back(int(rd32((*mainData_), kSkinVertexMap + size_t(skin) * 0x60 + size_t(m) * 4)));
     }
-    out.sharedVertex = int(rd32(mainData_, kSkinShared + size_t(skin) * 8));
-    out.sharedCopy = int(rd32(mainData_, kSkinShared + size_t(skin) * 8 + 4));
+    out.sharedVertex = int(rd32((*mainData_), kSkinShared + size_t(skin) * 8));
+    out.sharedCopy = int(rd32((*mainData_), kSkinShared + size_t(skin) * 8 + 4));
     return true;
 }
 
@@ -752,9 +752,9 @@ void ArcadeSource::buildMeshes(int stage, const std::vector<uint8_t>& poly, size
                 V3 pv[4] = {p1, p0, pa, pb};
                 uint16_t uvw[8] = {};
                 if (!untexturedModel)
-                    for (int i = 0; i < 2 * nv; ++i) uvw[i] = rd16(textures_, (tp + i) * 2);
+                    for (int i = 0; i < 2 * nv; ++i) uvw[i] = rd16((*textures_), (tp + i) * 2);
                 uint16_t h[4];
-                for (int i = 0; i < 4; ++i) h[i] = rd16(textures_, (th + i) * 2);
+                for (int i = 0; i < 4; ++i) h[i] = rd16((*textures_), (th + i) * 2);
                 Vertex base{};
                 base.normal[0] = nrm.x; base.normal[1] = nrm.y; base.normal[2] = nrm.z;
                 const bool textured = !untexturedModel && (h[0] >> 14 & 1);
