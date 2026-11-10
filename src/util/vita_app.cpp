@@ -26,7 +26,7 @@
 // newlib's heap for the game (its ROM regions, the PC files, the worlds); vitaGL's textures and buffers come from its
 // own memory blocks on top. The param.sfo's ATTRIBUTE2=12 gives the larger budget (CMakeLists.txt)
 extern "C" {
-int _newlib_heap_size_user = 330 * 1024 * 1024;
+int _newlib_heap_size_user = 300 * 1024 * 1024;
 }
 
 namespace {
