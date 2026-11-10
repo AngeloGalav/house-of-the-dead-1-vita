@@ -134,6 +134,11 @@ if(ANDROID)
     target_link_libraries(hotd PRIVATE android log EGL)
     target_link_options(hotd PRIVATE "-Wl,-z,max-page-size=16384")   # (16 KB pages: newer Android; the Quest's 4 KB too)
     target_compile_options(hotd PRIVATE -Wno-error=format-security)   # (the NDK's default; the game's printf helpers)
+elseif(VITA)
+    # vita (docs/vita.md): the start-up, and OpenGL on vitaGL with the programs as Cg (render/gl_vita.cpp)
+    add_executable(hotd ${HOTD_GAME_SOURCES} src/util/vita_app.cpp src/util/vita_printf.cpp src/render/gl_vita.cpp
+        src/render/vita_shaders.cpp)
+    set_source_files_properties(src/util/vita_printf.cpp PROPERTIES INCLUDE_DIRECTORIES "${HOTD_STB_DIR}/deprecated")
 else()
     add_executable(hotd ${HOTD_GAME_SOURCES})
 endif()
@@ -552,6 +557,48 @@ endforeach()
 if(MSVC)
     target_compile_options(hotd_logic PRIVATE /wd4127)
     target_compile_options(hotd_proof PRIVATE /wd4127)
+endif()
+
+# vita (docs/vita.md): main and SDL's OpenGL / window calls linked to util/vita_app.cpp and render/gl_vita.cpp (the
+# game's code unchanged); vitaGL and the Sce libraries; eboot.bin, param.sfo and the VPK (vita/package.sh)
+if(VITA)
+    include("$ENV{VITASDK}/share/vita.cmake" REQUIRED)
+    set(HOTD_VITA_WRAPS main SDL_CreateWindow SDL_GetWindowSize SDL_GetWindowSizeInPixels SDL_GL_CreateContext
+        SDL_GL_MakeCurrent SDL_GL_DestroyContext SDL_GL_SetAttribute SDL_GL_GetAttribute SDL_GL_SetSwapInterval
+        SDL_GL_SwapWindow SDL_GL_GetProcAddress
+        printf fprintf vprintf vfprintf sprintf snprintf vsprintf vsnprintf asprintf vasprintf   # (util/vita_printf.cpp)
+        malloc realloc calloc memalign)   # (util/vita_app.cpp: bigalloc.txt)
+    list(TRANSFORM HOTD_VITA_WRAPS PREPEND "-Wl,--wrap=")
+    set_target_properties(hotd PROPERTIES LINK_DEPENDS ${CMAKE_SOURCE_DIR}/vita/pad.ld)
+    target_link_options(hotd PRIVATE -Wl,-q -Wl,--gc-sections -Wl,-T,${CMAKE_SOURCE_DIR}/vita/pad.ld ${HOTD_VITA_WRAPS})
+    target_link_libraries(hotd PRIVATE vitaGL vitashark SceShaccCgExt mathneon taihen_stub SceShaccCg_stub
+        SceKernelDmacMgr_stub SceGxm_stub SceDisplay_stub SceCtrl_stub SceTouch_stub SceAudio_stub SceAudioIn_stub
+        SceAppMgr_stub SceAppUtil_stub SceCommonDialog_stub SceSysmodule_stub ScePower_stub SceIme_stub SceRtc_stub
+        SceHid_stub SceMotion_stub SceCamera_stub SceNet_stub SceNetCtl_stub SceLibKernel_stub SceKernelThreadMgr_stub
+        SceProcessmgr_stub SceIofilemgr_stub stdc++ -Wl,--whole-archive pthread -Wl,--no-whole-archive m c)
+    # (pthread whole: libstdc++ checks for it by weak symbols; else std::thread throws "Enable multithreading")
+    set(HOTD_VITA_TITLE_ID "HOTD00001" CACHE STRING "The Vita's title id (4 letters, 5 digits)")
+    # the LiveArea's APP_VER from the one version: 1.3.1 is 01.31
+    math(EXPR _v_minor "${PROJECT_VERSION_MINOR} * 10 + ${PROJECT_VERSION_PATCH}")
+    string(LENGTH "${PROJECT_VERSION_MAJOR}" _l)
+    set(HOTD_VITA_APP_VER "${PROJECT_VERSION_MAJOR}")
+    if(_l LESS 2)
+        set(HOTD_VITA_APP_VER "0${HOTD_VITA_APP_VER}")
+    endif()
+    if(_v_minor LESS 10)
+        set(_v_minor "0${_v_minor}")
+    endif()
+    set(HOTD_VITA_APP_VER "${HOTD_VITA_APP_VER}.${_v_minor}")
+    vita_create_self(eboot.bin hotd)
+    add_custom_command(OUTPUT ${CMAKE_BINARY_DIR}/param.sfo
+        COMMAND vita-mksfoex -s TITLE_ID=${HOTD_VITA_TITLE_ID} -s APP_VER=${HOTD_VITA_APP_VER} -d ATTRIBUTE2=12
+                "HOTD ReWrithe" ${CMAKE_BINARY_DIR}/param.sfo
+        DEPENDS ${CMAKE_SOURCE_DIR}/CMakeLists.txt VERBATIM)
+    add_custom_target(vpk ALL
+        COMMAND ${CMAKE_SOURCE_DIR}/vita/package.sh ${CMAKE_BINARY_DIR} ${HOTD_VITA_APP_VER}
+        DEPENDS eboot.bin ${CMAKE_BINARY_DIR}/param.sfo
+        COMMENT "VPK: hotd-rewrithe.vpk" VERBATIM)
+    message(STATUS "Vita: title ${HOTD_VITA_TITLE_ID}, APP_VER ${HOTD_VITA_APP_VER}")
 endif()
 
 # Copy SDL3.dll next to the executable so it runs from the build folder.
