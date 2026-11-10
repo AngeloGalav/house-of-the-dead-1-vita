@@ -9,6 +9,7 @@
 //   app0:data/                    the game's own data/ folder (fonts, menu pictures, languages), in the VPK
 #include <SDL3/SDL.h>
 #include <psp2/io/stat.h>
+#include <psp2/kernel/clib.h>
 #include <psp2/kernel/processmgr.h>
 #include <psp2/kernel/threadmgr.h>
 #include <psp2/power.h>
@@ -39,12 +40,15 @@ FILE* gBoot = nullptr;
 void boot(const char* fmt, ...)
 {
     if (!gBoot) return;
+    char line[512];
     va_list ap;
     va_start(ap, fmt);
-    std::vfprintf(gBoot, fmt, ap);
+    std::vsnprintf(line, sizeof line, fmt, ap);
     va_end(ap);
+    std::fputs(line, gBoot);
     std::fputc('\n', gBoot);
     std::fflush(gBoot);
+    sceClibPrintf("boot: %s\n", line);   // (Vita3K's own log too: its file writes are lost when it crashes)
 }
 
 bool exists(const std::string& p)

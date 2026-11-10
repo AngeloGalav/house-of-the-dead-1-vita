@@ -15,6 +15,9 @@
 #include <functional>
 #include <mutex>
 #include <sstream>
+#ifdef __vita__
+#include <psp2/kernel/clib.h>
+#endif
 
 #ifdef _WIN32
 #define WIN32_LEAN_AND_MEAN
@@ -163,6 +166,9 @@ void SDLCALL logOut(void* data, int category, SDL_LogPriority priority, const ch
             std::fputc('\n', gLog);
             std::fflush(gLog);   // the log survives a crash
         }
+#ifdef __vita__
+        sceClibPrintf("%s\n", line.c_str());   // (Vita3K's own log: its file writes are lost when it crashes)
+#endif
         gRecent.push_back(line);
         if (gRecent.size() > 60) gRecent.pop_front();
     }
