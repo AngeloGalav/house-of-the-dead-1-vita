@@ -10,6 +10,7 @@
 
 #include <array>
 #include <map>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -30,6 +31,15 @@ struct ArcadeConfig {
     bool romColors = true;    // "rom:<n>" sets: polygon palette and color translation from the ROM (else from the dump)
     bool keepAlternates = false;   // keep every alternate-state placement (the caller picks one, tools/arcade_states.py)
     bool defaultSkies = false;     // no texset file: the sky models per area from a built-in table (the viewer; the game has sky_task)
+};
+
+// a ROM region's bytes, read only: held in memory (a vector) or read from its file in pages (PagedRom, the Vita)
+class PagedRom;
+struct RomBytes {
+    const std::vector<uint8_t>* vec = nullptr;
+    PagedRom* paged = nullptr;
+    size_t size() const;
+    void read(size_t off, void* dst, size_t n) const;   // (past the end: zeros)
 };
 
 class ArcadeSource : public AssetSource {
@@ -68,8 +78,10 @@ public:
     bool hasRowSwaps(int stage, int set) const { return stage >= 0 && stage < 4 && rowSwaps_[stage].count(set) > 0; }
 
 private:
-    void buildMeshes(int stage, const std::vector<uint8_t>& poly, size_t addr, uint32_t tpa, uint32_t tha, uint32_t links,
+    void buildMeshes(int stage, const RomBytes& poly, size_t addr, uint32_t tpa, uint32_t tha, uint32_t links,
                      Model& model) const;
+    RomBytes polygonBytes() const;
+    RomBytes textureBytes() const;
     std::map<int, std::vector<SkinRequest>> skinRequests_;
     std::vector<std::vector<uint16_t>> palettes_[4];   // per stage, per texture set
     bool loadRegions(std::string& err);
@@ -87,6 +99,8 @@ private:
     std::string status_;
     // (shared: assets.h readShared)
     SharedBytes maincpu_ = noBytes(), mainData_ = noBytes(), polygons_ = noBytes(), textures_ = noBytes();
+    // vita: polygons.bin and textures.bin read in pages while a stage loads instead of held whole (48 MB)
+    std::shared_ptr<PagedRom> polygonsPaged_, texturesPaged_;
     // texture set tags per stage and model -> set index, from cfg_.texsetFile (or built-in defaults)
     std::vector<std::string> stageTags_[4];
     std::map<uint32_t, int> modelSet_[4];

@@ -2,8 +2,11 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdint>
+#include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <mutex>
 #include <fstream>
 #include <set>
 #include <sstream>
@@ -64,7 +67,119 @@ V3 rdv(const std::vector<uint8_t>& b, size_t word)
     return {rdf(b, word * 4), rdf(b, word * 4 + 4), rdf(b, word * 4 + 8)};
 }
 
+// the same reads from a RomBytes (buildMeshes: the polygons and the texture coordinates)
+uint32_t rd32(const RomBytes& b, size_t off)
+{
+    uint32_t v;
+    b.read(off, &v, 4);
+    return v;
+}
+float rdf(const RomBytes& b, size_t off)
+{
+    float v;
+    b.read(off, &v, 4);
+    return v;
+}
+uint16_t rd16(const RomBytes& b, size_t off)
+{
+    uint8_t v[2];
+    b.read(off, v, 2);
+    return static_cast<uint16_t>(v[0] | (v[1] << 8));
+}
+V3 rdv(const RomBytes& b, size_t word)
+{
+    float v[3];
+    b.read(word * 4, v, 12);
+    return {v[0], v[1], v[2]};
+}
+
 } // namespace
+
+// a file read in 32 KB pages, 128 of them cached (4 MB), direct-mapped: buildMeshes walks the regions nearly in order
+class PagedRom {
+public:
+    static constexpr size_t kPage = 32 * 1024, kSlots = 128;
+    explicit PagedRom(const std::string& path) : f_(std::fopen(path.c_str(), "rb"))
+    {
+        if (f_ && std::fseek(f_, 0, SEEK_END) == 0) {
+            const long n = std::ftell(f_);
+            size_ = n > 0 ? size_t(n) : 0;
+        }
+        data_.resize(kPage * kSlots);
+        tag_.assign(kSlots, SIZE_MAX);
+    }
+    ~PagedRom()
+    {
+        if (f_) std::fclose(f_);
+    }
+    PagedRom(const PagedRom&) = delete;
+    PagedRom& operator=(const PagedRom&) = delete;
+    bool ok() const { return f_ && size_ > 0; }
+    size_t size() const { return size_; }
+    void read(size_t off, void* dst, size_t n)
+    {
+        std::lock_guard<std::mutex> lock(mutex_);   // (a stage loading on a worker, a skin rebuilt on the main thread)
+        uint8_t* d = static_cast<uint8_t*>(dst);
+        while (n > 0) {
+            if (off >= size_) {
+                std::memset(d, 0, n);
+                return;
+            }
+            const size_t page = off / kPage, in = off % kPage, take = std::min(n, kPage - in);
+            const uint8_t* p = slot(page);
+            std::memcpy(d, p + in, take);
+            d += take, off += take, n -= take;
+        }
+    }
+
+private:
+    const uint8_t* slot(size_t page)
+    {
+        const size_t s = page % kSlots;
+        uint8_t* p = data_.data() + s * kPage;
+        if (tag_[s] != page) {
+            const size_t at = page * kPage, len = std::min(kPage, size_ - at);
+            std::memset(p, 0, kPage);
+            if (std::fseek(f_, long(at), SEEK_SET) == 0) (void)std::fread(p, 1, len, f_);
+            tag_[s] = page;
+        }
+        return p;
+    }
+    std::mutex mutex_;
+    std::FILE* f_ = nullptr;
+    size_t size_ = 0;
+    std::vector<uint8_t> data_;
+    std::vector<size_t> tag_;
+};
+
+size_t RomBytes::size() const { return vec ? vec->size() : paged ? paged->size() : 0; }
+
+void RomBytes::read(size_t off, void* dst, size_t n) const
+{
+    if (paged) {
+        paged->read(off, dst, n);
+        return;
+    }
+    const size_t have = vec && off < vec->size() ? std::min(n, vec->size() - off) : 0;
+    if (have) std::memcpy(dst, vec->data() + off, have);
+    if (have < n) std::memset(static_cast<uint8_t*>(dst) + have, 0, n - have);
+}
+
+RomBytes ArcadeSource::polygonBytes() const
+{
+    RomBytes r;
+    if (polygonsPaged_) r.paged = polygonsPaged_.get();
+    else r.vec = &(*polygons_);
+    return r;
+}
+
+RomBytes ArcadeSource::textureBytes() const
+{
+    RomBytes r;
+    if (texturesPaged_) r.paged = texturesPaged_.get();
+    else r.vec = &(*textures_);
+    return r;
+}
 
 ArcadeSource::ArcadeSource(ArcadeConfig cfg) : cfg_(std::move(cfg))
 {
@@ -198,11 +313,26 @@ std::vector<std::string> ArcadeSource::romStageTags(int stage) const
 
 bool ArcadeSource::loadRegions(std::string& err)
 {
+#ifdef __vita__
+    if (polygonsPaged_ && texturesPaged_) return true;
+    bool ok = readShared(cfg_.regionsDir + "/maincpu.bin", maincpu_, err) &&
+              readShared(cfg_.regionsDir + "/main_data.bin", mainData_, err);
+    if (ok) {
+        if (!polygonsPaged_) polygonsPaged_ = std::make_shared<PagedRom>(cfg_.regionsDir + "/polygons.bin");
+        if (!texturesPaged_) texturesPaged_ = std::make_shared<PagedRom>(cfg_.regionsDir + "/textures.bin");
+        if (!polygonsPaged_->ok() || !texturesPaged_->ok()) {
+            err = "arcade: " + cfg_.regionsDir + "/polygons.bin or textures.bin could not be read";
+            polygonsPaged_.reset(), texturesPaged_.reset();
+            ok = false;
+        }
+    }
+#else
     if (!(*polygons_).empty()) return true;
     const bool ok = readShared(cfg_.regionsDir + "/maincpu.bin", maincpu_, err) &&
                     readShared(cfg_.regionsDir + "/main_data.bin", mainData_, err) &&
                     readShared(cfg_.regionsDir + "/polygons.bin", polygons_, err) &&
                     readShared(cfg_.regionsDir + "/textures.bin", textures_, err);
+#endif
     if (ok) loadNames();
     return ok;
 }
@@ -553,7 +683,8 @@ std::unique_ptr<StageData> ArcadeSource::loadStage(int stage, std::string& err)
         if (!alternate) out->placements.push_back(pl);
     }
 
-    const size_t polyWords = (*polygons_).size() / 4;
+    const RomBytes polys = polygonBytes();
+    const size_t polyWords = polys.size() / 4;
     // models: the placed ones and the sky models (drawn around the camera, not placed)
     std::vector<uint32_t> keys;
     for (const Placement& pl : out->placements) keys.push_back(pl.modelKey);
@@ -577,7 +708,7 @@ std::unique_ptr<StageData> ArcadeSource::loadStage(int stage, std::string& err)
         model.preferredVariant =
             setIt != modelSet_[stage].end() && setIt->second < int(out->textureSets.size()) ? setIt->second : 0;
         if (auto vi = modelValid_[stage].find(key); vi != modelValid_[stage].end()) model.validVariants = vi->second;
-        buildMeshes(stage, (*polygons_), addr, tpa, tha, links, model);
+        buildMeshes(stage, polys, addr, tpa, tha, links, model);
         model.computeBounds();
     }
     // generated skins (decompilation.md "World drawing"): template models, the caller moves their corners (rebuildSkin)
@@ -589,7 +720,7 @@ std::unique_ptr<StageData> ArcadeSource::loadStage(int stage, std::string& err)
             model.key = r.key;
             model.name = "skin " + std::to_string(sk.skin);
             model.preferredVariant = 0;
-            buildMeshes(stage, sk.words, 0, sk.texPoint, sk.texHeader, uint32_t(sk.polygons), model);
+            buildMeshes(stage, RomBytes{&sk.words, nullptr}, 0, sk.texPoint, sk.texHeader, uint32_t(sk.polygons), model);
             model.computeBounds();
         }
     // rellook (user 2026-10-30, the zombie Sophie in Rogan's part: her gun hand "looks healthy"): the players' gun hand
@@ -603,7 +734,7 @@ std::unique_ptr<StageData> ArcadeSource::loadStage(int stage, std::string& err)
         if ((obj & 0x800000) && (obj & 0x7FFFFF) + 7 <= polyWords) {
             Model empty;
             empty.preferredVariant = g->second.preferredVariant;
-            buildMeshes(stage, (*polygons_), obj & 0x7FFFFF, rd32((*mainData_), rec), rd32((*mainData_), rec + 4), rd32((*mainData_), rec + 12), empty);
+            buildMeshes(stage, polys, obj & 0x7FFFFF, rd32((*mainData_), rec), rd32((*mainData_), rec + 4), rd32((*mainData_), rec + 12), empty);
             for (const Mesh& m : empty.meshes)
                 for (const Vertex& v : m.vertices)
                     skin.insert({v.rect[0], v.rect[1], v.rect[2], v.rect[3], uint16_t(v.layer & 1)});
@@ -642,10 +773,8 @@ std::unique_ptr<StageData> ArcadeSource::loadStage(int stage, std::string& err)
                 out->skies.push_back(sky);
             }
 #ifdef __vita__
-    // vita: the polygon (32 MB) and texture (16 MB) ROM regions are read again for the next stage (loadRegions) rather
-    // than kept between loads: the stage's meshes and texture sets hold what it needs
-    polygons_ = noBytes();
-    textures_ = noBytes();
+    // vita: the polygon region's file closed (its page cache freed) until the next stage's load
+    polygonsPaged_.reset();   // (the texture coordinates' file stays open: rebuildSkin reads it during play)
 #endif
     return out;
 }
@@ -724,13 +853,14 @@ void ArcadeSource::rebuildSkin(int stage, const Skin& sk, const std::vector<std:
     }
     const int preferred = model.preferredVariant;
     model.meshes.clear();
-    buildMeshes(stage, words, 0, sk.texPoint, sk.texHeader, uint32_t(sk.polygons), model);
+    buildMeshes(stage, RomBytes{&words, nullptr}, 0, sk.texPoint, sk.texHeader, uint32_t(sk.polygons), model);
     model.preferredVariant = preferred;
 }
 
-void ArcadeSource::buildMeshes(int stage, const std::vector<uint8_t>& poly, size_t addr, uint32_t tpa, uint32_t tha, uint32_t links,
+void ArcadeSource::buildMeshes(int stage, const RomBytes& poly, size_t addr, uint32_t tpa, uint32_t tha, uint32_t links,
                                Model& model) const
 {
+    const RomBytes tex = textureBytes();
         const size_t polyWords = poly.size() / 4;
         if (addr + 7 > polyWords) return;
         // one mesh for every texture set (perf, 2026-10-16; was one copy per set, ~1 GB in Chapter 1): the renderer takes
@@ -769,9 +899,9 @@ void ArcadeSource::buildMeshes(int stage, const std::vector<uint8_t>& poly, size
                 V3 pv[4] = {p1, p0, pa, pb};
                 uint16_t uvw[8] = {};
                 if (!untexturedModel)
-                    for (int i = 0; i < 2 * nv; ++i) uvw[i] = rd16((*textures_), (tp + i) * 2);
+                    for (int i = 0; i < 2 * nv; ++i) uvw[i] = rd16(tex, (tp + i) * 2);
                 uint16_t h[4];
-                for (int i = 0; i < 4; ++i) h[i] = rd16((*textures_), (th + i) * 2);
+                for (int i = 0; i < 4; ++i) h[i] = rd16(tex, (th + i) * 2);
                 Vertex base{};
                 base.normal[0] = nrm.x; base.normal[1] = nrm.y; base.normal[2] = nrm.z;
                 const bool textured = !untexturedModel && (h[0] >> 14 & 1);
