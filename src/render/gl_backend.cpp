@@ -236,7 +236,7 @@ void setShaderCacheFile(const std::string& path) { gBlobFile = path; }
 
 void prepareWindow(int backend)
 {
-#if defined(__ANDROID__)
+#if defined(__ANDROID__) || defined(__vita__)
     // quest: the device's OpenGL ES 3 (the Quest: Adreno, ES 3.2) through EGL; no desktop OpenGL, no ANGLE
     (void)backend;
     SDL_GL_SetAttribute(SDL_GL_CONTEXT_PROFILE_MASK, SDL_GL_CONTEXT_PROFILE_ES);
@@ -293,8 +293,8 @@ bool angleAvailable()
 SDL_GLContext createContext(SDL_Window*& window, int backend, std::string& err)
 {
     err.clear();
-#if defined(__ANDROID__)
-    (void)backend;   // quest: OpenGL ES always (prepareWindow's attributes), the ES layer's replacements on it
+#if defined(__ANDROID__) || defined(__vita__)
+    (void)backend;   // quest, vita (vitaGL: render/gl_vita.cpp): OpenGL ES always (prepareWindow's attributes), the ES layer's replacements on it
     SDL_GLContext es = SDL_GL_CreateContext(window);
     if (!es) {
         err = std::string("OpenGL ES 3: ") + SDL_GetError();
@@ -308,7 +308,11 @@ SDL_GLContext createContext(SDL_Window*& window, int backend, std::string& err)
         gES = false;
         return nullptr;
     }
+#if defined(__vita__)
+    gInUse = "OpenGL ES (vitaGL)";
+#else
     gInUse = "OpenGL ES";
+#endif
     return es;
 #endif
     if (backend == kBackendAngle) {

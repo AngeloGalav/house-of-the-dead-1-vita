@@ -1,0 +1,599 @@
+// vita (docs/vita.md): the game's OpenGL on the PS Vita's vitaGL, below render/gl.h's function pointers.
+//
+// SDL3 on the Vita has no OpenGL. The game's SDL_GL_* calls are linked to the __wrap_ functions here (CMakeLists.txt:
+// -Wl,--wrap=...): the context is vitaGL's own (vglInitExtended), SDL_GL_GetProcAddress returns vitaGL's functions,
+// and these replacements where the game uses what vitaGL lacks:
+//   shaders      the GLSL text is swapped for its Cg (render/vita_shaders.cpp), compiled with vitaShaRK and kept on
+//                the card (ux0:data/hotd-rewrithe/shaders/<hash>.gxp); attributes bound by name before the link
+//   gl_VertexID  a float attribute at location 15 (aVid) from a buffer of 0, 1, 2 ... set at every draw
+//   gl_FragCoord the Cg's WPOS turned into GL's (vglFrag: GXM counts rows from the top)
+//   arrays       a TEXTURE_2D_ARRAY is a 2D atlas of its layers (vglAtlas / vglAtlasInv at the draw)
+//   integers     R16UI textures as luminance + alpha bytes, other integer / half-float formats as RGBA8;
+//                glVertexAttribIPointer as unnormalised glVertexAttribPointer
+// Every program the game makes goes through here, so a missing Cg says so in the log (and draws nothing).
+#include "render/vita_shaders.h"
+
+#include <SDL3/SDL.h>
+#include <psp2/display.h>
+#include <psp2/io/stat.h>
+#include <vitaGL.h>
+#include <vitashark.h>
+
+#include <cstdint>
+#include <malloc.h>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <map>
+#include <string>
+#include <vector>
+
+namespace {
+
+constexpr const char* kShaderCache = "ux0:data/hotd-rewrithe/shaders";
+constexpr GLuint kVidAttrib = 15;
+constexpr GLenum kTexture2DArray = 0x8C1A, kR16UI = 0x8234, kRGBA16UI = 0x8D76, kRGBA16F = 0x881A, kRGBA32F = 0x8814;
+constexpr GLenum kRedInteger = 0x8D94, kRgbaInteger = 0x8D99, kHalfFloat = 0x140B;
+
+bool gInit = false;
+int gSwapInterval = 1;
+
+// ---- shaders ------------------------------------------------------------------------------------------------------
+
+struct Shader {
+    GLenum type = 0;
+    std::string glsl;
+    const hotd::vita::CgShader* cg = nullptr;
+    bool compiled = false;
+    std::string log;
+};
+std::map<GLuint, Shader> gShaders;
+
+struct Program {
+    std::vector<GLuint> shaders;
+    bool linked = false;
+    bool vid = false;
+    GLint frag = -1, atlas = -1, atlasInv = -1, viewport = -1;
+};
+std::map<GLuint, Program> gPrograms;
+GLuint gCurrent = 0;
+
+uint64_t fnv64(const char* s, uint64_t h = 0xcbf29ce484222325ull)
+{
+    for (; *s; ++s) h = (h ^ uint8_t(*s)) * 0x100000001b3ull;
+    return h;
+}
+
+bool readFile(const std::string& path, std::vector<uint8_t>& out)
+{
+    FILE* f = std::fopen(path.c_str(), "rb");
+    if (!f) return false;
+    std::fseek(f, 0, SEEK_END);
+    const long n = std::ftell(f);
+    std::fseek(f, 0, SEEK_SET);
+    out.resize(n > 0 ? size_t(n) : 0);
+    const bool ok = n > 0 && std::fread(out.data(), 1, out.size(), f) == out.size();
+    std::fclose(f);
+    return ok;
+}
+
+void vShaderSource(GLuint shader, GLsizei count, const GLchar* const* strings, const GLint* lengths)
+{
+    Shader& s = gShaders[shader];
+    s.glsl.clear();
+    for (GLsizei i = 0; i < count; ++i)
+        s.glsl.append(strings[i], lengths && lengths[i] >= 0 ? size_t(lengths[i]) : std::strlen(strings[i]));
+}
+
+GLuint vCreateShader(GLenum type)
+{
+    const GLuint sh = glCreateShader(type);
+    gShaders[sh] = Shader{type};
+    return sh;
+}
+
+void vDeleteShader(GLuint shader)
+{
+    gShaders.erase(shader);
+    glDeleteShader(shader);
+}
+
+void vCompileShader(GLuint shader)
+{
+    Shader& s = gShaders[shader];
+    const bool frag = s.type == GL_FRAGMENT_SHADER;
+    s.compiled = false;
+    // the per-pixel depth programs (Draw Depth's key band, Arcade Sort's gl_FragDepth): not on the Vita (no Cg); the
+    // renderer then keeps the band per vertex
+    if (s.glsl.find("#define KEY_BAND_FRAG") != std::string::npos || s.glsl.find("#define SORT_FRAGDEPTH") != std::string::npos) {
+        s.log = "vita: the per-pixel depth programs are left out";
+        return;
+    }
+    s.cg = hotd::vita::cgFor(s.glsl.c_str(), frag);
+    if (!s.cg) {
+        s.log = "vita: no Cg program for this shader (render/vita_shaders.cpp)";
+        SDL_Log("vita: no Cg for a %s shader; its start:\n%.300s", frag ? "fragment" : "vertex", s.glsl.c_str());
+        return;
+    }
+    // the cache key: the Cg text, the stage and the options (bump the last number when the options change)
+    const uint64_t hash = fnv64(s.cg->cg) ^ (frag ? 0x4653ull : 0x5653ull) ^ 0x1000000000000ull;
+    char path[128];
+    std::snprintf(path, sizeof path, "%s/%016llx.gxp", kShaderCache, (unsigned long long)hash);
+    std::vector<uint8_t> bin;
+    if (readFile(path, bin)) {
+        vglShaderGxpBinary(1, &shader, bin.data(), GLsizei(bin.size()));
+        s.compiled = true;
+        return;
+    }
+    const Uint64 t0 = SDL_GetTicks();
+    uint32_t size = uint32_t(std::strlen(s.cg->cg));
+    SceGxmProgram* gxp = shark_compile_shader_extended(s.cg->cg, &size, frag ? SHARK_FRAGMENT_SHADER : SHARK_VERTEX_SHADER,
+                                                       SHARK_OPT_FAST, 0, 0, 0);
+    if (!gxp) {
+        const SceShaccCgCompileOutput* out = shark_get_internal_compile_output();
+        s.log = std::string("vita: Cg ") + s.cg->name + " did not compile:";
+        for (int i = 0; out && i < out->diagnosticCount; ++i) {
+            const SceShaccCgDiagnosticMessage* m = &out->diagnostics[i];
+            char line[512];
+            std::snprintf(line, sizeof line, "\n  %u:%u: %s", m->location ? unsigned(m->location->lineNumber) : 0,
+                          m->location ? unsigned(m->location->columnNumber) : 0, m->message ? m->message : "");
+            s.log += line;
+        }
+        SDL_Log("%s", s.log.c_str());
+        shark_clear_output();
+        return;
+    }
+    vglShaderGxpBinary(1, &shader, gxp, GLsizei(size));   // (vitaGL copies it)
+    sceIoMkdir(kShaderCache, 0777);
+    if (FILE* f = std::fopen(path, "wb")) {
+        std::fwrite(gxp, 1, size, f);
+        std::fclose(f);
+    }
+    shark_clear_output();
+    s.compiled = true;
+    SDL_Log("vita: Cg %s compiled (%u bytes, %llu ms)", s.cg->name, size, (unsigned long long)(SDL_GetTicks() - t0));
+}
+
+void vGetShaderiv(GLuint shader, GLenum pname, GLint* params)
+{
+    auto it = gShaders.find(shader);
+    if (it == gShaders.end()) { *params = 0; return; }
+    if (pname == GL_COMPILE_STATUS) *params = it->second.compiled ? GL_TRUE : GL_FALSE;
+    else if (pname == GL_INFO_LOG_LENGTH) *params = GLint(it->second.log.size() + 1);
+    else if (pname == GL_SHADER_TYPE) *params = GLint(it->second.type);
+    else *params = 0;
+}
+
+void vGetShaderInfoLog(GLuint shader, GLsizei size, GLsizei* length, GLchar* log)
+{
+    const std::string s = gShaders.count(shader) ? gShaders[shader].log : std::string();
+    const GLsizei n = size > 0 ? GLsizei(std::min<size_t>(s.size(), size_t(size - 1))) : 0;
+    if (size > 0) { std::memcpy(log, s.data(), size_t(n)); log[n] = 0; }
+    if (length) *length = n;
+}
+
+GLuint vCreateProgram()
+{
+    const GLuint p = glCreateProgram();
+    gPrograms[p] = Program{};
+    return p;
+}
+
+void vDeleteProgram(GLuint p)
+{
+    gPrograms.erase(p);
+    if (gCurrent == p) gCurrent = 0;
+    glDeleteProgram(p);
+}
+
+void vAttachShader(GLuint p, GLuint shader)
+{
+    gPrograms[p].shaders.push_back(shader);
+    glAttachShader(p, shader);
+}
+
+void vLinkProgram(GLuint p)
+{
+    Program& pr = gPrograms[p];
+    pr.linked = false;
+    bool vs = false, fs = false;
+    for (GLuint sh : pr.shaders) {
+        auto it = gShaders.find(sh);
+        if (it == gShaders.end() || !it->second.compiled) return;   // (vitaGL's link reads the programs unchecked)
+        (it->second.type == GL_VERTEX_SHADER ? vs : fs) = true;
+        if (it->second.type == GL_VERTEX_SHADER && it->second.cg && it->second.cg->attribs) {
+            const char* const* a = it->second.cg->attribs;
+            for (GLuint i = 0; a[i]; ++i) {
+                if (!*a[i]) continue;
+                glBindAttribLocation(p, i, a[i]);
+                if (i == kVidAttrib) pr.vid = true;
+            }
+        }
+    }
+    if (!vs || !fs) return;
+    glLinkProgram(p);
+    pr.linked = true;
+    pr.frag = glGetUniformLocation(p, "vglFrag");
+    pr.atlas = glGetUniformLocation(p, "vglAtlas");
+    pr.atlasInv = glGetUniformLocation(p, "vglAtlasInv");
+    pr.viewport = glGetUniformLocation(p, "vglViewport");
+}
+
+void vGetProgramiv(GLuint p, GLenum pname, GLint* params)
+{
+    auto it = gPrograms.find(p);
+    if (pname == GL_LINK_STATUS) { *params = it != gPrograms.end() && it->second.linked ? GL_TRUE : GL_FALSE; return; }
+    if (pname == GL_INFO_LOG_LENGTH) { *params = 1; return; }
+    glGetProgramiv(p, pname, params);
+}
+
+void vGetProgramInfoLog(GLuint, GLsizei size, GLsizei* length, GLchar* log)
+{
+    if (size > 0) log[0] = 0;
+    if (length) *length = 0;
+}
+
+// a program not linked here (a shader without Cg, the per-pixel depth programs): no uniforms (vitaGL would hand out
+// locations into nothing, and glUniform* then reads a null parameter)
+GLint vGetUniformLocation(GLuint p, const GLchar* name)
+{
+    auto it = gPrograms.find(p);
+    if (it == gPrograms.end() || !it->second.linked) return -1;
+    const GLint loc = glGetUniformLocation(p, name);
+    return loc == 0 ? -1 : loc;
+}
+
+GLboolean vIsProgram(GLuint p) { return gPrograms.count(p) ? GL_TRUE : GL_FALSE; }
+
+void vUseProgram(GLuint p)
+{
+    gCurrent = p;
+    glUseProgram(p);
+}
+
+// ---- state the draws need -----------------------------------------------------------------------------------------
+
+GLuint gFbo = 0;
+GLint gViewport[4] = {0, 0, 960, 544};
+std::map<GLuint, GLint> gFboHeight;   // the framebuffer -> its colour texture's height
+GLuint gArrayBuffer = 0;
+GLuint gUnit = 0;
+
+struct Atlas {
+    GLsizei w = 0, h = 0, layers = 0, cols = 1, aw = 0, ah = 0;
+};
+std::map<GLuint, Atlas> gAtlases;    // texture -> its layout (a TEXTURE_2D_ARRAY's atlas)
+GLuint gArrayOn[32] = {};            // the unit's bound array texture
+std::map<GLuint, GLsizei> gTexHeight;
+GLuint gTex2D[32] = {};
+
+void vBindFramebuffer(GLenum target, GLuint fbo)
+{
+    gFbo = fbo;
+    glBindFramebuffer(target, fbo);
+}
+
+void vFramebufferTexture2D(GLenum target, GLenum attachment, GLenum textarget, GLuint texture, GLint level)
+{
+    if (attachment == GL_COLOR_ATTACHMENT0 && gTexHeight.count(texture)) gFboHeight[gFbo] = gTexHeight[texture];
+    glFramebufferTexture2D(target, attachment, textarget, texture, level);
+}
+
+void vViewport(GLint x, GLint y, GLsizei w, GLsizei h)
+{
+    gViewport[0] = x, gViewport[1] = y, gViewport[2] = w, gViewport[3] = h;
+    glViewport(x, y, w, h);
+}
+
+void vBindBuffer(GLenum target, GLuint b)
+{
+    if (target == GL_ARRAY_BUFFER) gArrayBuffer = b;
+    glBindBuffer(target, b);
+}
+
+void vActiveTexture(GLenum unit)
+{
+    gUnit = std::min<GLuint>(unit - GL_TEXTURE0, 31);
+    glActiveTexture(unit);
+}
+
+void vBindTexture(GLenum target, GLuint tex)
+{
+    if (target == kTexture2DArray) {
+        gArrayOn[gUnit] = tex;
+        glBindTexture(GL_TEXTURE_2D, tex);
+        return;
+    }
+    if (target == GL_TEXTURE_2D) gArrayOn[gUnit] = 0, gTex2D[gUnit] = tex;
+    glBindTexture(target, tex);
+}
+
+GLuint boundTex() { return gArrayOn[gUnit] ? gArrayOn[gUnit] : gTex2D[gUnit]; }
+
+void vTexParameteri(GLenum target, GLenum pname, GLint param)
+{
+    if (target == kTexture2DArray) {
+        target = GL_TEXTURE_2D;
+        // (an atlas has no mip levels of its own: a layer's smaller levels would mix with its neighbours')
+        if (pname == GL_TEXTURE_MIN_FILTER && param != GL_NEAREST && param != GL_LINEAR) param = GL_LINEAR;
+    }
+    glTexParameteri(target, pname, param);
+}
+
+void vGenerateMipmap(GLenum target)
+{
+    if (target == kTexture2DArray) return;   // (see vTexParameteri)
+    glGenerateMipmap(target);
+}
+
+// the GL format of an upload as vitaGL takes it; data converted into conv when needed
+void convertUpload(GLint& internal, GLenum& format, GLenum& type, GLsizei w, GLsizei h, const void*& data,
+                   std::vector<uint8_t>& conv)
+{
+    const size_t n = size_t(w) * size_t(h);
+    if (internal == GLint(kR16UI) || format == kRedInteger) {   // 16-bit palettes: low byte, high byte
+        conv.assign(n * 2, 0);
+        if (data)
+            for (size_t i = 0; i < n; ++i) {
+                const uint16_t v = static_cast<const uint16_t*>(data)[i];
+                conv[i * 2] = uint8_t(v), conv[i * 2 + 1] = uint8_t(v >> 8);
+            }
+        internal = GL_LUMINANCE_ALPHA, format = GL_LUMINANCE_ALPHA, type = GL_UNSIGNED_BYTE;
+        data = conv.data();
+    } else if (internal == GLint(kRGBA16UI) || format == kRgbaInteger) {   // (texture packs' map: off on the Vita)
+        conv.assign(n * 4, 0);
+        internal = GL_RGBA, format = GL_RGBA, type = GL_UNSIGNED_BYTE;
+        data = conv.data();
+    } else if (internal == GLint(kRGBA16F) || type == kHalfFloat) {   // (the CRT's lines: off on the Vita)
+        conv.assign(n * 4, 0);
+        internal = GL_RGBA, format = GL_RGBA, type = GL_UNSIGNED_BYTE;
+        data = conv.data();
+    } else if (internal == GLint(kRGBA32F) || type == GL_FLOAT) {
+        // (Arcade Sort's keys, the ES layer's texture buffers as RGBA float textures: unused on the Vita, and vitaGL has
+        // no float uploads: its glTexSubImage2D then calls a null conversion)
+        conv.assign(n * 4, 0);
+        internal = GL_RGBA, format = GL_RGBA, type = GL_UNSIGNED_BYTE;
+        data = conv.data();
+    }
+    if (internal == GL_RGBA8) internal = GL_RGBA;
+    // one-channel bytes as luminance (the shaders read .r, the same): vitaGL's glTexSubImage2D has no writer for its
+    // GL_RED textures (a null call)
+    if (internal == GL_R8 || internal == GL_RED) internal = GL_LUMINANCE;
+    if (format == GL_RED && type == GL_UNSIGNED_BYTE) format = GL_LUMINANCE;
+}
+
+// every format / type an upload reaches vitaGL with, once (the log: vitaGL calls a null conversion on one it lacks)
+void noteUpload(const char* what, GLint internal, GLenum format, GLenum type)
+{
+    static std::map<std::string, int> seen;
+    char k[96];
+    std::snprintf(k, sizeof k, "%s internal 0x%X format 0x%X type 0x%X", what, unsigned(internal), unsigned(format), unsigned(type));
+    if (seen[k]++ == 0) SDL_Log("vita: upload %s", k);
+}
+
+void vTexImage2D(GLenum target, GLint level, GLint internal, GLsizei w, GLsizei h, GLint border, GLenum format,
+                             GLenum type, const void* data)
+{
+    std::vector<uint8_t> conv;
+    convertUpload(internal, format, type, w, h, data, conv);
+    if (level == 0) gTexHeight[boundTex()] = h;
+    noteUpload("TexImage2D", internal, format, type);
+    glTexImage2D(target, level, internal, w, h, border, format, type, data);
+}
+
+void vTexSubImage2D(GLenum target, GLint level, GLint x, GLint y, GLsizei w, GLsizei h, GLenum format, GLenum type,
+                                const void* data)
+{
+    std::vector<uint8_t> conv;
+    GLint internal = 0;
+    convertUpload(internal, format, type, w, h, data, conv);
+    noteUpload("TexSubImage2D", 0, format, type);
+    glTexSubImage2D(target, level, x, y, w, h, format, type, data);
+}
+
+// a TEXTURE_2D_ARRAY: its layers side by side in rows of a 2D texture no wider or taller than 4096
+void vTexImage3D(GLenum target, GLint level, GLint internal, GLsizei w, GLsizei h, GLsizei d, GLint border,
+                             GLenum format, GLenum type, const void* data)
+{
+    if (target != kTexture2DArray || level != 0) return;
+    const GLuint tex = boundTex();
+    Atlas a;
+    a.w = w, a.h = h, a.layers = std::max<GLsizei>(d, 1);
+    a.cols = std::max<GLsizei>(1, std::min<GLsizei>(a.layers, 4096 / std::max<GLsizei>(w, 1)));
+    a.aw = a.cols * w;
+    a.ah = ((a.layers + a.cols - 1) / a.cols) * h;
+    if (a.aw > 4096 || a.ah > 4096)
+        SDL_Log("vita: texture array %d x %d x %d is %d x %d as an atlas (over 4096: cut)", w, h, d, a.aw, a.ah),
+            a.ah = std::min<GLsizei>(a.ah, 4096);
+    gAtlases[tex] = a;
+    gTexHeight[tex] = a.ah;
+    std::vector<uint8_t> conv;
+    const void* none = nullptr;
+    convertUpload(internal, format, type, 0, 0, none, conv);
+    glTexImage2D(GL_TEXTURE_2D, 0, internal, a.aw, a.ah, border, format, type, nullptr);
+    (void)data;   // (the game uploads every layer with glTexSubImage3D)
+}
+
+void vTexSubImage3D(GLenum target, GLint level, GLint x, GLint y, GLint z, GLsizei w, GLsizei h, GLsizei d,
+                                GLenum format, GLenum type, const void* data)
+{
+    if (target != kTexture2DArray || level != 0 || !data) return;
+    auto it = gAtlases.find(boundTex());
+    if (it == gAtlases.end()) return;
+    const Atlas& a = it->second;
+    std::vector<uint8_t> conv;
+    GLint internal = 0;
+    convertUpload(internal, format, type, w, h, data, conv);
+    const size_t bpp = format == GL_RGBA ? 4 : format == GL_LUMINANCE_ALPHA ? 2 : format == GL_RGB ? 3 : 1;
+    noteUpload("TexSubImage3D", 0, format, type);
+    for (GLsizei k = 0; k < d; ++k) {
+        const GLsizei layer = z + k;
+        const GLint ax = (layer % a.cols) * a.w + x, ay = (layer / a.cols) * a.h + y;
+        if (ay + h > a.ah) continue;
+        glTexSubImage2D(GL_TEXTURE_2D, 0, ax, ay, w, h, format, type,
+                        static_cast<const uint8_t*>(data) + size_t(k) * w * h * bpp);
+    }
+}
+
+void vDeleteTextures(GLsizei n, const GLuint* t)
+{
+    for (GLsizei i = 0; i < n; ++i) gAtlases.erase(t[i]), gTexHeight.erase(t[i]);
+    glDeleteTextures(n, t);
+}
+
+void vVertexAttribIPointer(GLuint index, GLint size, GLenum type, GLsizei stride, const void* offset)
+{
+    glVertexAttribPointer(index, size, type, GL_FALSE, stride, offset);
+}
+
+GLboolean vIsVertexArray(GLuint a) { return a ? GL_TRUE : GL_FALSE; }
+GLboolean vIsTexture(GLuint t) { return t ? GL_TRUE : GL_FALSE; }
+
+// ---- draws --------------------------------------------------------------------------------------------------------
+
+GLuint gVidBuf = 0;
+GLsizei gVidCount = 0;
+
+void beforeDraw(GLint first, GLsizei count)
+{
+    auto it = gPrograms.find(gCurrent);
+    if (it == gPrograms.end()) return;
+    const Program& p = it->second;
+    if (p.vid) {
+        const GLsizei need = first + count;
+        if (!gVidBuf || need > gVidCount) {
+            const GLsizei n = std::max<GLsizei>(need, 4096);
+            std::vector<float> ids(static_cast<size_t>(n));
+            for (GLsizei i = 0; i < n; ++i) ids[size_t(i)] = float(i);
+            if (!gVidBuf) glGenBuffers(1, &gVidBuf);
+            glBindBuffer(GL_ARRAY_BUFFER, gVidBuf);
+            glBufferData(GL_ARRAY_BUFFER, GLsizeiptr(n * sizeof(float)), ids.data(), GL_STATIC_DRAW);
+            gVidCount = n;
+        }
+        glBindBuffer(GL_ARRAY_BUFFER, gVidBuf);
+        glVertexAttribPointer(kVidAttrib, 1, GL_FLOAT, GL_FALSE, 0, nullptr);
+        glEnableVertexAttribArray(kVidAttrib);
+        glBindBuffer(GL_ARRAY_BUFFER, gArrayBuffer);
+    }
+    if (p.frag != -1 && p.frag != 0) {
+        // GL's gl_FragCoord.y from GXM's row: the screen counts from its top; vitaGL draws a framebuffer object
+        // turned over (GL's row 0 is its first row), so there WPOS is GL's already
+        const float hgt = gFbo ? float(gFboHeight.count(gFbo) ? gFboHeight[gFbo] : 544) : 544.0f;
+        if (gFbo) glUniform4f(p.frag, 1.0f, 0.0f, hgt, 0.0f);
+        else glUniform4f(p.frag, -1.0f, hgt, hgt, 0.0f);
+    }
+    if (p.viewport != -1 && p.viewport != 0)
+        glUniform4f(p.viewport, float(gViewport[0]), float(gViewport[1]), float(gViewport[2]), float(gViewport[3]));
+    if (p.atlas != -1 && p.atlas != 0) {
+        auto a = gAtlases.find(gArrayOn[0]);
+        if (a != gAtlases.end()) {
+            glUniform4f(p.atlas, float(a->second.w), float(a->second.h), float(a->second.cols), 0.0f);
+            glUniform4f(p.atlasInv, 1.0f / float(a->second.aw), 1.0f / float(a->second.ah), 0.0f, 0.0f);
+        }
+    }
+}
+
+void vDrawArrays(GLenum mode, GLint first, GLsizei count)
+{
+    beforeDraw(first, count);
+    glDrawArrays(mode, first, count);
+}
+
+// GPU timers: none (the ES layer's stand-ins are used; these keep vitaGL's names out of it)
+void vGetQueryObjectui64v(GLuint, GLenum, uint64_t* params) { *params = 0; }
+
+struct Proc {
+    const char* name;
+    void* fn;
+};
+#define P(n, f) {n, reinterpret_cast<void*>(f)}
+const Proc kProcs[] = {
+    P("glShaderSource", vShaderSource), P("glCreateShader", vCreateShader), P("glDeleteShader", vDeleteShader),
+    P("glCompileShader", vCompileShader), P("glGetShaderiv", vGetShaderiv), P("glGetShaderInfoLog", vGetShaderInfoLog),
+    P("glCreateProgram", vCreateProgram), P("glDeleteProgram", vDeleteProgram), P("glAttachShader", vAttachShader),
+    P("glLinkProgram", vLinkProgram), P("glGetProgramiv", vGetProgramiv), P("glGetProgramInfoLog", vGetProgramInfoLog),
+    P("glIsProgram", vIsProgram), P("glGetUniformLocation", vGetUniformLocation), P("glUseProgram", vUseProgram), P("glBindFramebuffer", vBindFramebuffer),
+    P("glFramebufferTexture2D", vFramebufferTexture2D), P("glViewport", vViewport), P("glBindBuffer", vBindBuffer),
+    P("glActiveTexture", vActiveTexture), P("glBindTexture", vBindTexture), P("glTexParameteri", vTexParameteri),
+    P("glGenerateMipmap", vGenerateMipmap), P("glTexImage2D", vTexImage2D), P("glTexSubImage2D", vTexSubImage2D),
+    P("glTexImage3D", vTexImage3D), P("glTexSubImage3D", vTexSubImage3D), P("glDeleteTextures", vDeleteTextures),
+    P("glVertexAttribIPointer", vVertexAttribIPointer), P("glIsVertexArray", vIsVertexArray), P("glIsTexture", vIsTexture),
+    P("glDrawArrays", vDrawArrays), P("glGetQueryObjectui64v", vGetQueryObjectui64v),
+};
+#undef P
+
+void initVitaGL()
+{
+    if (gInit) return;
+    gInit = true;
+    SceIoStat st;
+    if (sceIoGetstat("ur0:data/libshacccg.suprx", &st) < 0)
+        SDL_Log("vita: ur0:data/libshacccg.suprx is MISSING: no shader can be compiled, nothing will draw "
+                "(extract it with ShaRKBR33D)");
+    // larger GXM rings than vitaGL's defaults (VDM 128 KB, vertex 2 MB, fragment 512 KB, USSE 16 KB): a frame of many
+    // draws and passes (sh2-vita measured it). ux0:data/hotd-rewrithe/gxmrings0.txt keeps the defaults (a test switch)
+    if (sceIoGetstat("ux0:data/hotd-rewrithe/gxmrings0.txt", &st) < 0) {
+        vglSetVDMBufferSize(1024 * 1024);
+        vglSetVertexBufferSize(4 * 1024 * 1024);
+        vglSetFragmentBufferSize(1024 * 1024);
+        vglSetUSSEBufferSize(2048 * 1024);
+        vglSetupRenderTargetScenesNum(1, 4);
+    } else {
+        SDL_Log("vita: vitaGL's default GXM rings (gxmrings0.txt)");
+    }
+    const unsigned before = unsigned(mallinfo().uordblks >> 20);
+    vglInitExtended(0, 960, 544, 16 * 1024 * 1024, SCE_GXM_MULTISAMPLE_NONE);
+    SDL_Log("vita: heap in use %u MB before vitaGL, %u MB after", before, unsigned(mallinfo().uordblks >> 20));
+    vglSetSemanticBindingMode(VGL_MODE_SHADER_PAIR);   // (Cg with its semantics written out)
+    vglWaitVblankStart(GL_TRUE);
+    SDL_Log("vita: vitaGL started (960 x 544)");
+}
+
+} // namespace
+
+// ---- SDL's OpenGL calls, linked here (-Wl,--wrap) -----------------------------------------------------------------
+
+extern "C" {
+
+SDL_GLContext __wrap_SDL_GL_CreateContext(SDL_Window*)
+{
+    initVitaGL();
+    return reinterpret_cast<SDL_GLContext>(uintptr_t(1));
+}
+bool __wrap_SDL_GL_MakeCurrent(SDL_Window*, SDL_GLContext) { return true; }
+bool __wrap_SDL_GL_DestroyContext(SDL_GLContext) { return true; }
+bool __wrap_SDL_GL_SetAttribute(SDL_GLAttr, int) { return true; }
+bool __wrap_SDL_GL_GetAttribute(SDL_GLAttr attr, int* value)
+{
+    if (!value) return false;
+    switch (attr) {
+    case SDL_GL_RED_SIZE: case SDL_GL_GREEN_SIZE: case SDL_GL_BLUE_SIZE: case SDL_GL_ALPHA_SIZE: *value = 8; break;
+    case SDL_GL_DEPTH_SIZE: *value = 24; break;
+    case SDL_GL_STENCIL_SIZE: *value = 8; break;
+    case SDL_GL_DOUBLEBUFFER: *value = 1; break;
+    case SDL_GL_CONTEXT_MAJOR_VERSION: *value = 3; break;
+    case SDL_GL_CONTEXT_PROFILE_MASK: *value = SDL_GL_CONTEXT_PROFILE_ES; break;
+    default: *value = 0;
+    }
+    return true;
+}
+bool __wrap_SDL_GL_SetSwapInterval(int interval)
+{
+    gSwapInterval = interval;
+    if (gInit) vglWaitVblankStart(interval != 0 ? GL_TRUE : GL_FALSE);
+    return true;
+}
+bool __wrap_SDL_GL_SwapWindow(SDL_Window*)
+{
+    vglSwapBuffers(GL_FALSE);
+    return true;
+}
+SDL_FunctionPointer __wrap_SDL_GL_GetProcAddress(const char* name)
+{
+    if (!name) return nullptr;
+    for (const Proc& p : kProcs)
+        if (!std::strcmp(p.name, name)) return reinterpret_cast<SDL_FunctionPointer>(p.fn);
+    return reinterpret_cast<SDL_FunctionPointer>(vglGetProcAddress(name));
+}
+
+} // extern "C"

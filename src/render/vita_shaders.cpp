@@ -192,7 +192,7 @@ const char* kGalleryFs = CG_HELPERS
 // a 2D atlas (vglAtlas). The "flat" varyings are interpolated: every vertex of a polygon carries the same values, so
 // they are rounded back (ri) where they are used.
 
-const char* const kWorldVsNeedles[] = {"uniform usampler2D uPalAnim;", "uniform samplerBuffer uSortKeys;", nullptr};
+const char* const kWorldVsNeedles[] = {"uniform usampler2D uPalAnim;", "uniform int uSortItem;", nullptr};
 const char* const kWorldAttribs[] = {"aPos", "aUV", "aNrm", "aRect", "aFlagsLayer", "aColor", "aPal", "aLodCoef", nullptr};
 const char* kWorldVs = CG_HELPERS
     "int pal16(sampler2D s, int i)\n"

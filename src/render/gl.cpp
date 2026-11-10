@@ -154,6 +154,9 @@ bool logDriver(const char* who)
     int major = 0, minor = 0;
     const char* v = version;   // (an OpenGL ES string starts "OpenGL ES ": the numbers after it)
     while (*v && (*v < '0' || *v > '9')) ++v;
+#if defined(__vita__)
+    return true;   // vita: vitaGL (its own version string); the features the game needs are render/gl_vita.cpp's
+#endif
     if (std::sscanf(v, "%d.%d", &major, &minor) != 2 || major * 10 + minor < (isES() ? 30 : 33)) {   // (ANGLE: OpenGL ES 3.0)
         SDL_Log("WARNING: the graphics driver reports OpenGL %s; the game needs OpenGL 3.3. Update the graphics driver (from "
                 "NVIDIA, AMD or Intel); if the game misbehaves, start it with \"Play (Safe Mode).bat\"", version);
