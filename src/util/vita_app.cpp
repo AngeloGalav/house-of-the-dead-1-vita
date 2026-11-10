@@ -161,12 +161,13 @@ __attribute__((noinline)) void* allocOrThrow(size_t n, void* caller)
         SceIoStat st;
         gBigLog = sceIoGetstat("ux0:data/hotd-rewrithe/bigalloc.txt", &st) >= 0 ? 1 : 0;
     }
-    if (gBigLog == 1 && n >= (128u << 10))
+    // (every one of 4 MB or more always: few, and they say who holds the memory)
+    if ((gBigLog == 1 && n >= (128u << 10)) || n >= (4u << 20))
         boot("alloc %u KB from %p (in use %u MB)", unsigned(n >> 10), caller, unsigned(mallinfo().uordblks >> 20));
     if (void* p = std::malloc(n ? n : 1)) return p;
     const struct mallinfo mi = mallinfo();
-    boot("OUT OF MEMORY: an allocation of %u bytes failed; %u bytes in use, %u free in the heap (%u MB)", unsigned(n),
-         unsigned(mi.uordblks), unsigned(mi.fordblks), unsigned(_newlib_heap_size_user >> 20));
+    boot("OUT OF MEMORY: an allocation of %u bytes from %p failed; %u bytes in use, %u free in the heap (%u MB)",
+         unsigned(n), caller, unsigned(mi.uordblks), unsigned(mi.fordblks), unsigned(_newlib_heap_size_user >> 20));
     SDL_Log("vita: OUT OF MEMORY: %u bytes asked, %u in use", unsigned(n), unsigned(mi.uordblks));
     throw std::bad_alloc();
 }
@@ -179,7 +180,7 @@ void* __real_calloc(size_t a, size_t b);
 void* __real_memalign(size_t a, size_t n);
 void bigLog(const char* what, size_t n, void* caller, void* p)
 {
-    if (gBigLog == 1 && n >= (128u << 10))
+    if ((gBigLog == 1 && n >= (128u << 10)) || n >= (4u << 20))
         boot("%s %u KB from %p (in use %u MB)%s", what, unsigned(n >> 10), caller, unsigned(mallinfo().uordblks >> 20),
              p ? "" : " FAILED");
 }
@@ -204,7 +205,7 @@ void* __wrap_memalign(size_t a, size_t n)
 void* __wrap_malloc(size_t n)
 {
     void* p = __real_malloc(n);
-    if (gBigLog == 1 && n >= (128u << 10))
+    if ((gBigLog == 1 && n >= (128u << 10)) || n >= (4u << 20))
         boot("malloc %u KB from %p (in use %u MB)%s", unsigned(n >> 10), __builtin_return_address(0),
              unsigned(mallinfo().uordblks >> 20), p ? "" : " FAILED");
     return p;
