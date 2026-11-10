@@ -422,6 +422,8 @@ static bool weakGpu(const char* vendor, const char* renderer)
     auto has = [&](const char* s) { return r.find(s) != std::string::npos; };
     if (has("llvmpipe") || has("softpipe") || has("basic render") || has("gdi generic") || has("swiftshader"))
         return true;
+    if (has("sgx543"))   // vita (docs/vita.md): the PS Vita: Auto keeps the live background off (its memory too)
+        return true;
     if (has("nvidia") || has("geforce") || has("quadro"))
         return false;
     if (has("intel")) {   // the Arc cards are "Arc(TM) A770", "Arc(TM) B580"; the Core Ultra's own GPU is "Arc(TM) Graphics"
@@ -7728,6 +7730,10 @@ int main(int argc, char* argv[])
     };
     // one menu frame's share; want[m]: those models' base is wanted. true while a base is being made
     auto prvFrame = [&](bool wantPc) -> bool {
+#if defined(__vita__)
+        (void)wantPc;   // vita (docs/vita.md): no second runtime for the pictures (each loads the ROM regions again)
+        return false;
+#endif
         if (!feLoaded || game::LaunchConfig::readOnly && !std::getenv("HOTD_PREVIEW_TEST"))
             return false;
         if (!prvChecked) {   // the files' folders the bases came from: others now -> made again
