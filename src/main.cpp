@@ -3239,6 +3239,18 @@ std::string menuRegionsGuess(const std::string& regions, const std::string& cach
 
 // the sound board's ROMs (src/audio/sound_board.h), as in the files: the regions folder's audiocpu.bin / samples.bin
 // (the files check writes them), else straight from the arcade zip / folder (a developer's extracted regions)
+// vita: the sound ROMs' copies freed once a board has its own (each start keeps them "read once": three copies of
+// ~8.5 MB next to the board's); a later start reads them again
+void keepSoundRoms(std::vector<uint8_t>& prog, std::vector<uint8_t>& samples)
+{
+#ifdef __vita__
+    std::vector<uint8_t>().swap(prog);
+    std::vector<uint8_t>().swap(samples);
+#else
+    (void)prog, (void)samples;
+#endif
+}
+
 bool loadSoundRoms(const std::string& regions, const std::string& arcade, std::vector<uint8_t>& prog,
                    std::vector<uint8_t>& samples, std::string& err)
 {
@@ -5254,8 +5266,10 @@ int main(int argc, char* argv[])
         if (cfg.sound != 2) {
             static std::vector<uint8_t> prog, samples;   // read once
             std::string e;
-            if ((!prog.empty() || loadSoundRoms(regions, cfg.arcade, prog, samples, e)) && audio.startBoard(prog, samples, e))
+            if ((!prog.empty() || loadSoundRoms(regions, cfg.arcade, prog, samples, e)) && audio.startBoard(prog, samples, e)) {
+                keepSoundRoms(prog, samples);
                 SDL_Log("[sound] the arcade sound board (68000 + SCSP)");
+            }
             else
                 SDL_Log("[sound] the PC sound (arcade sound board: %s)", e.c_str());
         } else
@@ -6692,6 +6706,7 @@ int main(int argc, char* argv[])
                 SDL_Log("menu music: no arcade sound board (%s)", e.c_str());
                 return;
             }
+            keepSoundRoms(prog, samples);
             menuBoard.ours = true;
         }
         audio.stopPcSound();
@@ -11556,6 +11571,7 @@ int main(int argc, char* argv[])
                         SDL_Log("jukebox: no arcade sound board (%s)", e.c_str());
                         return false;
                     }
+                    keepSoundRoms(prog, samples);
                     jukeboxBoard = true;
                     return true;
                 };
