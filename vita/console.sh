@@ -1,0 +1,108 @@
+#!/usr/bin/env bash
+# The game on a PS Vita over Wi-Fi, and its logs back (docs/vita.md "On the console"). From sh2-vita's tool.
+#
+#   vita/console.sh ip <address>    remember the console's address (or set VITA_IP)
+#   vita/console.sh vpk             upload build-vita/hotd-rewrithe.vpk to ux0:data/, to install it in VitaShell
+#   vita/console.sh install         replace the installed game's eboot.bin with the one just built (read back)
+#   vita/console.sh data [folder]   upload the repacked game files (default build-vita/data/hotd-rewrithe) to
+#                                   ux0:data/hotd-rewrithe/ (vita/repack.sh makes them; only once)
+#   vita/console.sh pull [dir]      download the logs (default build-vita/logs/<date-time>; logs/latest points at it)
+#   vita/console.sh ls [path]       list a folder (default ux0:/data/hotd-rewrithe/)
+#   vita/console.sh get <path> [dir]  download one file, e.g. ux0:/data/psp2core-....psp2dmp
+#   vita/console.sh run | stop      start or close the game (vitacompanion only)
+#
+# The FTP server is VitaShell's (SELECT, with START > Main settings > SELECT button set to FTP; stay in it) or the
+# vitacompanion plugin's (always on). Both use port 1337 (VITA_FTP_PORT).
+set -euo pipefail
+ROOT=$(cd "$(dirname "$0")/.." && pwd)
+TITLE=HOTD00001
+PACK=ux0:/data/hotd-rewrithe
+BUILD=$ROOT/build-vita
+IP_FILE=$ROOT/.vita_ip
+PORT=${VITA_FTP_PORT:-1337}
+LOGS="vita_boot.txt stderr.txt stdout.txt settings/hotd.log settings/hotd.prev.log settings/launcher.ini"
+
+usage() { sed -n '2,16p' "$0" | sed 's/^# \{0,1\}//'; exit 2; }
+[ $# -ge 1 ] || usage
+case "$1" in ip|install|vpk|data|pull|ls|get|run|stop) ;; *) usage ;; esac
+
+if [ "$1" = ip ]; then
+    [ -n "${2:-}" ] || { echo "usage: $0 ip <address>" >&2; exit 2; }
+    echo "$2" > "$IP_FILE"
+    echo "console address: $2"
+    exit
+fi
+
+IP=${VITA_IP:-$(cat "$IP_FILE" 2>/dev/null || true)}
+[ -n "$IP" ] || { echo "no address yet: $0 ip <address> (VitaShell shows it after SELECT)" >&2; exit 2; }
+URL=ftp://$IP:$PORT
+ftp() { curl -sS --connect-timeout 5 --ftp-method nocwd "$@"; }
+need_ftp() {
+    curl -s --connect-timeout 5 -o /dev/null "$URL/" && return
+    echo "no FTP at $IP:$PORT: open VitaShell and press SELECT, or check that vitacompanion is on" >&2
+    exit 1
+}
+send() { timeout 3 bash -c 'printf "%s\n" "$2" > "/dev/tcp/$1/1338"' _ "$IP" "$1" 2>/dev/null; }
+
+case "$1" in
+vpk)
+    [ -f "$BUILD/hotd-rewrithe.vpk" ] || { echo "no VPK: run vita/build.sh first" >&2; exit 1; }
+    need_ftp
+    ftp -T "$BUILD/hotd-rewrithe.vpk" "$URL/ux0:/data/hotd-rewrithe.vpk"
+    echo "in ux0:data/hotd-rewrithe.vpk: open it in VitaShell to install it"
+    ;;
+install)
+    [ -f "$BUILD/eboot.bin" ] || { echo "no eboot.bin: run vita/build.sh first" >&2; exit 1; }
+    need_ftp
+    curl -sS --connect-timeout 5 "$URL/ux0:/app/" | grep -q "$TITLE" || { echo "$TITLE is not installed: the first time needs the VPK ($0 vpk)" >&2; exit 1; }
+    companion=""
+    if send destroy; then companion=1; sleep 2; fi
+    ftp -T "$BUILD/eboot.bin" "$URL/ux0:/app/$TITLE/eboot.bin"
+    back=$(mktemp); trap 'rm -f "$back"' EXIT
+    ftp "$URL/ux0:/app/$TITLE/eboot.bin" -o "$back"
+    cmp -s "$BUILD/eboot.bin" "$back" || { echo "eboot.bin on the console differs: run install again" >&2; exit 1; }
+    echo "eboot.bin installed and read back"
+    [ -n "$companion" ] && send "launch $TITLE" && echo "game started"
+    ;;
+data)
+    SRC=${2:-$BUILD/data/hotd-rewrithe}
+    [ -f "$SRC/hotd.zip" ] || { echo "no $SRC/hotd.zip: run vita/repack.sh first" >&2; exit 1; }
+    need_ftp
+    n=0
+    while IFS= read -r -d '' f; do
+        rel=${f#"$SRC"/}
+        ftp --ftp-create-dirs -T "$f" "$URL/$PACK/$rel"
+        n=$((n + 1)); printf '\r%d files' "$n"
+    done < <(find "$SRC" -type f -print0)
+    echo; echo "$n files in $PACK"
+    ;;
+pull)
+    need_ftp
+    OUT=${2:-$BUILD/logs/$(date +%Y%m%d-%H%M%S)}
+    mkdir -p "$OUT"
+    for f in $LOGS; do
+        if ftp -f "$URL/$PACK/$f" -o "$OUT/$(basename "$f")" 2>/dev/null; then echo "got $f"; else rm -f "$OUT/$(basename "$f")"; fi
+    done
+    for c in $(curl -sS --connect-timeout 5 "$URL/$PACK/settings/" | grep -oE 'crash-[^ ]+\.txt' || true); do
+        ftp -f "$URL/$PACK/settings/$c" -o "$OUT/$c" && echo "got settings/$c"
+    done
+    [ -z "${2:-}" ] && ln -sfn "$(basename "$OUT")" "$BUILD/logs/latest"
+    dumps=$(curl -sS --connect-timeout 5 "$URL/ux0:/data/" | grep -oE '[^ ]+\.psp2dmp(\.gz)?$' || true)
+    [ -n "$dumps" ] && { echo "crash dumps on the console ($0 get ux0:/data/<name>):"; echo "$dumps" | sed 's/^/  /'; }
+    echo "logs in $OUT"
+    ;;
+ls)
+    need_ftp
+    p=${2:-$PACK/}
+    curl -sS --connect-timeout 5 "$URL/${p%/}/"
+    ;;
+get)
+    [ -n "${2:-}" ] || { echo "usage: $0 get <path> [dir]" >&2; exit 2; }
+    need_ftp
+    OUT=${3:-.}; mkdir -p "$OUT"
+    ftp -f "$URL/$2" -o "$OUT/$(basename "$2")"
+    echo "got $OUT/$(basename "$2")"
+    ;;
+run) send "launch $TITLE" || { echo "no vitacompanion at $IP: start the game on the console" >&2; exit 1; } ;;
+stop) send destroy || { echo "no vitacompanion at $IP: close the game on the console" >&2; exit 1; } ;;
+esac
