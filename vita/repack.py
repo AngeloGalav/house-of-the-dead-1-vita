@@ -26,6 +26,14 @@ def manifest():
 
 # ---- the CD image: a .cue and its .bin files ------------------------------------------------------------------------
 
+def skip(rel):
+    """the PC game's files the game never reads: the installer, DirectX, the Windows programs' DLLs"""
+    r = rel.upper()
+    name = r.rsplit("/", 1)[-1]
+    return (r.startswith(("REDIST/", "INSTALL/")) or name.endswith((".DLL", ".EX_", ".INF")) or
+            name in ("SETUP.EXE", "SETUP.INI", "_ISDEL.EXE", "WGAMECFG.EXE", "THOTDREG.EXE", "THOTDRUN.EXE"))
+
+
 def parse_cue(cue):
     tracks, cur_file = [], None
     base = os.path.dirname(cue)
@@ -192,7 +200,20 @@ def main():
             os.makedirs(os.path.dirname(p), exist_ok=True)
             with open(p, "wb") as o:
                 o.write(d)
-        print(f"PC: {len(want) - bad} of {len(want)} files from {data_file}")
+        # the rest of the game's files: the game reads more than the checked ones (the other stages' worlds, the menu's
+        # pictures SPRITE/SPR.RBH, the cameras, the events, the palettes, the blood colours' VMC files): everything but
+        # the installer and DirectX
+        known = {rel.upper() for rel, _, _ in want}
+        extra = 0
+        for rel, (lba, size) in sorted(files.items()):
+            if rel in known or skip(rel):
+                continue
+            p = os.path.join(pc_out, *rel.split("/"))
+            os.makedirs(os.path.dirname(p), exist_ok=True)
+            with open(p, "wb") as o:
+                o.write(iso.read(lba, size))
+            extra += 1
+        print(f"PC: {len(want) - bad} of {len(want)} checked files, {extra} more, from {data_file}")
         # the CD music
         audio = [t for t in tracks if t["mode"] == "AUDIO" and t["i1"] >= 0]
         if audio and not a.no_music:
@@ -231,6 +252,13 @@ def main():
             p = os.path.join(pc_out, *rel.split("/"))
             os.makedirs(os.path.dirname(p), exist_ok=True)
             shutil.copyfile(src, p)
+        known = {rel.upper() for rel, _, _ in want}
+        for k, v in idx.items():   # the rest (as from a CD above)
+            if k in known or skip(k) or k.startswith("MUSIC/"):
+                continue
+            p = os.path.join(pc_out, *k.split("/"))
+            os.makedirs(os.path.dirname(p), exist_ok=True)
+            shutil.copyfile(v, p)
         for k, v in idx.items():   # the music, if the folder has it
             if k.startswith("MUSIC/") and k.endswith((".OGG", ".MP3")):
                 os.makedirs(os.path.join(pc_out, "Music"), exist_ok=True)
