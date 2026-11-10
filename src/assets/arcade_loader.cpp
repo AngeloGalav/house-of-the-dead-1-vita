@@ -378,6 +378,17 @@ bool ArcadeSource::loadTextureSet(int stage, int setIndex, const std::string& ta
                 }
             }
     }
+#ifdef __vita__
+    // vita: two shades a byte (x even in the low 4 bits, x odd in the high), 1024 x 1024 a sheet: 2 MB a set instead of
+    // 4, in RAM and in the GPU's memory alike (a stage has ~12 sets); the Cg world shader unpacks them
+    // (render/vita_shaders.cpp shadeAt)
+    for (std::vector<uint8_t>& sheet : out.layers) {
+        std::vector<uint8_t> packed(sheet.size() / 2);
+        for (size_t i = 0; i < packed.size(); ++i) packed[i] = uint8_t((sheet[i * 2] & 15) | (sheet[i * 2 + 1] & 15) << 4);
+        sheet.swap(packed);
+    }
+    out.width = kSheetW / 2;
+#endif
     out.luma.resize(128 * 128);
     for (size_t i = 0; i < out.luma.size(); ++i)
         out.luma[i] = (*mainData_)[kLumaTable + i];
