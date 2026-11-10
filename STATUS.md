@@ -1,6 +1,6 @@
 # Port PS Vita: stato
 
-Ultimo aggiornamento: 2026-11-10.
+Ultimo aggiornamento: 2026-11-10. **I test si fanno solo sulla console** (Vita3K non è più usato).
 
 ## In breve
 
@@ -46,6 +46,11 @@ Sulla console:
       - texture array come atlante 2D;
       - texture R16UI come luminanza+alfa, upload float/half/interi convertiti.
 - [x] printf su stb_sprintf: la newlib della VitaSDK non ha `%zu` e crashava.
+- [x] Uniform sicuri su vitaGL: le location sono dello shim (vitaGL usa puntatori a record che libera); ogni scrittura
+      è tagliata alla dimensione dichiarata nel Cg; tutti gli array uniform sono `float4` (vitaGL scriveva gli array
+      `float`/`float3` oltre il buffer, nella heap di newlib).
+- [x] VPK da 28 a 12 MB: eboot senza simboli, niente font e testi di cinese e giapponese, solo le icone PlayStation.
+- [x] Build `vita/build.sh gldebug`: vitaGL con i controlli e il log degli errori, heap di vitaGL sorvegliate.
 - [x] Memoria:
       - pagine degli sprite PC decodificate solo quando servono, con cache LRU da 24 MB (prima ~290 MB);
       - regioni ROM arcade condivise tra i lettori (`readShared`);
@@ -78,3 +83,6 @@ Sulla console:
 - Sprite 2D: niente look marrone, niente colore del sangue e niente Rainbow Blood sulle pagine sprite.
 - Microtexture arcade e tagli "Clean Edges"/"Dithered": il world shader Cg usa il taglio "Smooth".
 - Sfondo animato del menu: Auto lo spegne sulla Vita (SGX543 trattata come grafica debole).
+- Lingue: niente cinese e giapponese.
+- Foto dei personaggi extra di PC Mode: non generate sulla console (~100 MB di texture); usate se presenti in
+  `settings/pmportraits_*` (copiabili da un'installazione PC).
