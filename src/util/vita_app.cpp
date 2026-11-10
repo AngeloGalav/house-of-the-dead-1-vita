@@ -11,6 +11,7 @@
 #include <psp2/io/stat.h>
 #include <psp2/kernel/clib.h>
 #include <psp2/kernel/processmgr.h>
+#include <psp2/kernel/sysmem.h>
 #include <psp2/kernel/threadmgr.h>
 #include <psp2/power.h>
 
@@ -25,9 +26,10 @@
 #include <vector>
 
 // newlib's heap for the game (its ROM regions, the PC files, the worlds); vitaGL's textures and buffers come from its
-// own memory blocks on top. The param.sfo's ATTRIBUTE2=12 gives the larger budget (CMakeLists.txt)
+// own memory blocks on top. 160 MB as sh2-vita on the same console: 300 MB (and 330) did not start there at all
+// (C1-2613-2, before main: no log) and left the console unstable until a restart. vita_boot.txt logs what is free.
 extern "C" {
-int _newlib_heap_size_user = 300 * 1024 * 1024;
+__attribute__((used)) int _newlib_heap_size_user = 160 * 1024 * 1024;
 }
 
 namespace {
@@ -107,6 +109,13 @@ extern "C" int __wrap_main(int argc, char* argv[])
     setvbuf(stdout, nullptr, _IONBF, 0);
     setvbuf(stderr, nullptr, _IONBF, 0);
     boot("HOTD ReWrithe for the Vita: start-up");
+    {
+        SceKernelFreeMemorySizeInfo fm{};
+        fm.size = sizeof fm;
+        if (sceKernelGetFreeMemorySize(&fm) >= 0)
+            boot("memory: heap %u MB; free after it: %u MB RAM, %u MB VRAM, %u MB phycont", unsigned(_newlib_heap_size_user >> 20),
+                 unsigned(fm.size_user >> 20), unsigned(fm.size_cdram >> 20), unsigned(fm.size_phycont >> 20));
+    }
     SDL_setenv_unsafe("HOTD_PREF_DIR", (std::string(kData) + "/settings/").c_str(), 1);
 
     // the arguments a desktop shortcut would give: the game's own data, the player's files when they are there

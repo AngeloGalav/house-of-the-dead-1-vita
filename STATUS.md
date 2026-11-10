@@ -45,7 +45,7 @@ On the console:
       - the game's `data/` folder, without Chinese, Japanese, Korean, Arabic and Hebrew and with the PlayStation button prompts only.
 - [x] Start-up:
       - clocks at their highest;
-      - a 300 MB newlib heap;
+      - a 160 MB newlib heap, as sh2-vita (300 MB did not start: C1-2613-2, the console unstable after);
       - the game on a thread with a 4 MB stack;
       - arguments pointing at `ux0:data/hotd-rewrithe`;
       - a fixed 960×544 window.
