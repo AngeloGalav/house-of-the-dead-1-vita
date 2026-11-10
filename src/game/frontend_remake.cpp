@@ -2173,7 +2173,14 @@ void Frontend::setOutputHeight(int h)
 {
     // min(h, 1440) lines, in quarter units, at least 2 (the old 960 lines): a change draws the layers again (their keys
     // hold the pixel size)
-    ps_ = std::max(2.0f, std::ceil(float(std::clamp(h, 1, 1440)) / float(kHeight) * 4.0f) / 4.0f);
+#ifdef __vita__
+    // vita: the screen's own 544 lines (1.25 a unit): at 2 the layers were 1692 x 960, composed by the CPU and 6 MB of
+    // VRAM each
+    constexpr float kMinPs = 1.0f;
+#else
+    constexpr float kMinPs = 2.0f;
+#endif
+    ps_ = std::max(kMinPs, std::ceil(float(std::clamp(h, 1, 1440)) / float(kHeight) * 4.0f) / 4.0f);
 }
 
 void Frontend::newSplatter()
