@@ -1,0 +1,231 @@
+// vita (docs/vita.md): the PS Vita's start-up. Built on the Vita alone (CMakeLists.txt), linked with -Wl,--wrap=main
+// and the SDL window wraps below, so main.cpp stays as it is.
+//
+//   ux0:data/hotd-rewrithe/       the player's files (vita/repack.sh makes the folder)
+//     hotd.zip                    the arcade ROMs
+//     pc/                         the 1998 PC game's files (pc/Music/TrackNN.ogg: the CD music)
+//     settings/                   made by the game: launcher.ini, scores, hotd.log, the ROM regions
+//     shaders/                    the compiled Cg programs (render/gl_vita.cpp)
+//   app0:data/                    the game's own data/ folder (fonts, menu pictures, languages), in the VPK
+#include <SDL3/SDL.h>
+#include <psp2/io/stat.h>
+#include <psp2/kernel/processmgr.h>
+#include <psp2/kernel/threadmgr.h>
+#include <psp2/power.h>
+
+#include <cstdarg>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <exception>
+#include <malloc.h>
+#include <new>
+#include <string>
+#include <vector>
+
+// newlib's heap for the game (its ROM regions, the PC files, the worlds); vitaGL's textures and buffers come from its
+// own memory blocks on top. The param.sfo's ATTRIBUTE2=12 gives the larger budget (CMakeLists.txt)
+extern "C" {
+int _newlib_heap_size_user = 330 * 1024 * 1024;
+}
+
+namespace {
+
+constexpr const char* kData = "ux0:data/hotd-rewrithe";
+
+// ux0:data/hotd-rewrithe/vita_boot.txt: the start-up's steps before the game's own hotd.log opens, and how it ended
+// (an exception's message too); every line flushed, so a crash still leaves it
+FILE* gBoot = nullptr;
+void boot(const char* fmt, ...)
+{
+    if (!gBoot) return;
+    va_list ap;
+    va_start(ap, fmt);
+    std::vfprintf(gBoot, fmt, ap);
+    va_end(ap);
+    std::fputc('\n', gBoot);
+    std::fflush(gBoot);
+}
+
+bool exists(const std::string& p)
+{
+    SceIoStat st;
+    return sceIoGetstat(p.c_str(), &st) >= 0;
+}
+
+
+struct Start {
+    int argc;
+    char** argv;
+    int result = 0;
+};
+
+} // namespace
+
+extern "C" int __real_main(int argc, char* argv[]);
+
+namespace {
+
+int gameThread(SceSize, void* arg)
+{
+    Start* s = *static_cast<Start**>(arg);
+    boot("game thread: main starts");
+    try {
+        s->result = __real_main(s->argc, s->argv);
+        boot("main returned %d", s->result);
+    } catch (const std::exception& e) {
+        boot("UNCAUGHT EXCEPTION: %s", e.what());
+        SDL_Log("vita: uncaught exception: %s", e.what());
+        s->result = 1;
+    } catch (...) {
+        boot("UNCAUGHT EXCEPTION (not a std::exception)");
+        s->result = 1;
+    }
+    return 0;
+}
+
+} // namespace
+
+extern "C" int __wrap_main(int argc, char* argv[])
+{
+    // the clocks at their highest (the defaults are lower)
+    scePowerSetArmClockFrequency(444);
+    scePowerSetBusClockFrequency(222);
+    scePowerSetGpuClockFrequency(222);
+    scePowerSetGpuXbarClockFrequency(166);
+
+    sceIoMkdir(kData, 0777);
+    sceIoMkdir((std::string(kData) + "/settings").c_str(), 0777);
+    gBoot = std::fopen((std::string(kData) + "/vita_boot.txt").c_str(), "w");
+    // the game's printf / fprintf(stderr) lines (not in hotd.log) into a file of their own
+    std::freopen((std::string(kData) + "/stdout.txt").c_str(), "w", stdout);
+    std::freopen((std::string(kData) + "/stderr.txt").c_str(), "w", stderr);
+    setvbuf(stdout, nullptr, _IONBF, 0);
+    setvbuf(stderr, nullptr, _IONBF, 0);
+    boot("HOTD ReWrithe for the Vita: start-up");
+    SDL_setenv_unsafe("HOTD_PREF_DIR", (std::string(kData) + "/settings/").c_str(), 1);
+
+    // the arguments a desktop shortcut would give: the game's own data, the player's files when they are there
+    static std::vector<std::string> args;
+    for (int i = 0; i < argc; ++i) args.push_back(argv[i] ? argv[i] : "");
+    if (args.empty()) args.push_back("hotd");
+    args.insert(args.end(), {"--root", "app0:", "--fullscreen"});
+    if (exists(std::string(kData) + "/hotd.zip")) args.insert(args.end(), {"--arcade", std::string(kData) + "/hotd.zip"});
+    if (exists(std::string(kData) + "/pc")) args.insert(args.end(), {"--pc", std::string(kData) + "/pc"});
+    static std::vector<char*> argvOut;
+    for (std::string& a : args) argvOut.push_back(a.data()), boot("  arg: %s", a.c_str());
+    boot("arcade ROMs %s, PC files %s", exists(std::string(kData) + "/hotd.zip") ? "found" : "MISSING",
+         exists(std::string(kData) + "/pc/THOTD.EXE") ? "found" : "MISSING");
+    argvOut.push_back(nullptr);
+
+    // the game on its own thread with a large stack (the main thread's is small; the game has big locals), on the
+    // first core; its workers float on the others
+    static Start start{int(args.size()), argvOut.data()};
+    Start* sp = &start;
+    const SceUID th = sceKernelCreateThread("hotd", gameThread, 0x10000100, 4 * 1024 * 1024, 0, SCE_KERNEL_CPU_MASK_USER_0, nullptr);
+    boot("game thread: %s", th < 0 ? "could not be made" : "started (4 MB stack)");
+    if (th < 0) return __real_main(start.argc, start.argv);
+    sceKernelStartThread(th, sizeof sp, &sp);
+    sceKernelWaitThreadEnd(th, nullptr, nullptr);
+    boot("the end (%d)", start.result);
+    sceKernelExitProcess(start.result);
+    return start.result;
+}
+
+// ---- memory: an allocation that fails says how much it asked for and how much was in use (vita_boot.txt) ---------
+
+namespace {
+// ux0:data/hotd-rewrithe/bigalloc.txt there: every allocation of 1 MB or more with its caller (for addr2line)
+int gBigLog = -1;
+__attribute__((noinline)) void* allocOrThrow(size_t n, void* caller)
+{
+    if (gBigLog < 0) {   // (no std::string here: it would allocate, and come back here)
+        gBigLog = 0;
+        SceIoStat st;
+        gBigLog = sceIoGetstat("ux0:data/hotd-rewrithe/bigalloc.txt", &st) >= 0 ? 1 : 0;
+    }
+    if (gBigLog == 1 && n >= (128u << 10))
+        boot("alloc %u KB from %p (in use %u MB)", unsigned(n >> 10), caller, unsigned(mallinfo().uordblks >> 20));
+    if (void* p = std::malloc(n ? n : 1)) return p;
+    const struct mallinfo mi = mallinfo();
+    boot("OUT OF MEMORY: an allocation of %u bytes failed; %u bytes in use, %u free in the heap (%u MB)", unsigned(n),
+         unsigned(mi.uordblks), unsigned(mi.fordblks), unsigned(_newlib_heap_size_user >> 20));
+    SDL_Log("vita: OUT OF MEMORY: %u bytes asked, %u in use", unsigned(n), unsigned(mi.uordblks));
+    throw std::bad_alloc();
+}
+} // namespace
+
+extern "C" {
+void* __real_malloc(size_t n);
+void* __real_realloc(void* p, size_t n);
+void* __real_calloc(size_t a, size_t b);
+void* __real_memalign(size_t a, size_t n);
+void bigLog(const char* what, size_t n, void* caller, void* p)
+{
+    if (gBigLog == 1 && n >= (128u << 10))
+        boot("%s %u KB from %p (in use %u MB)%s", what, unsigned(n >> 10), caller, unsigned(mallinfo().uordblks >> 20),
+             p ? "" : " FAILED");
+}
+void* __wrap_realloc(void* q, size_t n)
+{
+    void* p = __real_realloc(q, n);
+    bigLog("realloc", n, __builtin_return_address(0), p);
+    return p;
+}
+void* __wrap_calloc(size_t a, size_t b)
+{
+    void* p = __real_calloc(a, b);
+    bigLog("calloc", a * b, __builtin_return_address(0), p);
+    return p;
+}
+void* __wrap_memalign(size_t a, size_t n)
+{
+    void* p = __real_memalign(a, n);
+    bigLog("memalign", n, __builtin_return_address(0), p);
+    return p;
+}
+void* __wrap_malloc(size_t n)
+{
+    void* p = __real_malloc(n);
+    if (gBigLog == 1 && n >= (128u << 10))
+        boot("malloc %u KB from %p (in use %u MB)%s", unsigned(n >> 10), __builtin_return_address(0),
+             unsigned(mallinfo().uordblks >> 20), p ? "" : " FAILED");
+    return p;
+}
+}
+
+void* operator new(size_t n) { return allocOrThrow(n, __builtin_return_address(0)); }
+void* operator new[](size_t n) { return allocOrThrow(n, __builtin_return_address(0)); }
+void* operator new(size_t n, const std::nothrow_t&) noexcept { return std::malloc(n ? n : 1); }
+void* operator new[](size_t n, const std::nothrow_t&) noexcept { return std::malloc(n ? n : 1); }
+void operator delete(void* p) noexcept { std::free(p); }
+void operator delete[](void* p) noexcept { std::free(p); }
+void operator delete(void* p, size_t) noexcept { std::free(p); }
+void operator delete[](void* p, size_t) noexcept { std::free(p); }
+
+// ---- the window: the screen, 960 x 544, without SDL's OpenGL (render/gl_vita.cpp has vitaGL's) -------------------
+
+extern "C" {
+
+SDL_Window* __real_SDL_CreateWindow(const char* title, int w, int h, SDL_WindowFlags flags);
+SDL_Window* __wrap_SDL_CreateWindow(const char* title, int, int, SDL_WindowFlags flags)
+{
+    flags &= ~(SDL_WINDOW_OPENGL | SDL_WINDOW_HIDDEN | SDL_WINDOW_RESIZABLE);
+    return __real_SDL_CreateWindow(title, 960, 544, flags | SDL_WINDOW_FULLSCREEN);
+}
+
+bool __wrap_SDL_GetWindowSizeInPixels(SDL_Window*, int* w, int* h)
+{
+    if (w) *w = 960;
+    if (h) *h = 544;
+    return true;
+}
+
+bool __wrap_SDL_GetWindowSize(SDL_Window*, int* w, int* h)
+{
+    if (w) *w = 960;
+    if (h) *h = 544;
+    return true;
+}
+
+} // extern "C"
