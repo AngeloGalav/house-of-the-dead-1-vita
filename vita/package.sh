@@ -22,5 +22,12 @@ rm -f "$STAGE"/data/lang/{zh,ja,ko,ar,he}.txt
 find "$STAGE/data/ui/prompts/kenney" -mindepth 1 -maxdepth 1 -type d ! -name playstation -exec rm -rf {} +
 find "$STAGE/data/ui/prompts/xelu" -mindepth 1 -maxdepth 1 -type d ! -name ps4 ! -name ps5 -exec rm -rf {} +
 cp "$ROOT/CHANGELOG.md" "$STAGE/CHANGELOG.md"
-(cd "$STAGE" && zip -q -9 -r -X "../hotd-rewrithe.vpk" .)
+# vita-pack-vpk as sh2-vita: param.sfo, eboot.bin, then every other file at its own path
+args=()
+while IFS= read -r -d '' f; do
+    rel=${f#"$STAGE"/}
+    case "$rel" in eboot.bin | sce_sys/param.sfo) continue ;; esac
+    args+=(-a "$f=$rel")
+done < <(find "$STAGE" -type f -print0 | sort -z)
+vita-pack-vpk -s "$STAGE/sce_sys/param.sfo" -b "$STAGE/eboot.bin" "${args[@]}" "$B/hotd-rewrithe.vpk" >/dev/null
 echo "VPK: $B/hotd-rewrithe.vpk (APP_VER $2, $(du -h "$B/hotd-rewrithe.vpk" | cut -f1))"

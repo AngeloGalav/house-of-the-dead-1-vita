@@ -599,7 +599,9 @@ if(VITA)
         set(_v_minor "0${_v_minor}")
     endif()
     set(HOTD_VITA_APP_VER "${HOTD_VITA_APP_VER}.${_v_minor}")
-    vita_create_self(eboot.bin hotd STRIPPED)   # (symbols and debug info out; REL_OPTIMIZE: psp2rela fails on it)
+    # UNSAFE, as sh2-vita (it runs on the same console): a safe SELF did not start (C1-2613-2). Not STRIPPED (the
+    # segments are the same without symbols); REL_OPTIMIZE: psp2rela fails on it
+    vita_create_self(eboot.bin hotd UNSAFE)
     add_custom_command(OUTPUT ${CMAKE_BINARY_DIR}/param.sfo
         COMMAND vita-mksfoex -s TITLE_ID=${HOTD_VITA_TITLE_ID} -s APP_VER=${HOTD_VITA_APP_VER} -d ATTRIBUTE2=12
                 "HOTD ReWrithe" ${CMAKE_BINARY_DIR}/param.sfo
