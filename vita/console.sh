@@ -78,16 +78,30 @@ data)
     ;;
 pull)
     need_ftp
+    # (the game makes ux0:data/hotd-rewrithe and settings/ in main: missing, it never got that far)
+    if ! listing=$(curl -s --connect-timeout 5 "$URL/$PACK/"); then
+        echo "no $PACK on the console: the game files are not copied ($0 data) and the game never reached main" >&2
+        exit 1
+    fi
+    echo "$listing" | grep -q 'vita_boot.txt' ||
+        echo "no vita_boot.txt in $PACK: the game never reached main (it stopped while loading, before any log)"
     OUT=${2:-$BUILD/logs/$(date +%Y%m%d-%H%M%S)}
     mkdir -p "$OUT"
+    n=0
     for f in $LOGS; do
-        if ftp -f "$URL/$PACK/$f" -o "$OUT/$(basename "$f")" 2>/dev/null; then echo "got $f"; else rm -f "$OUT/$(basename "$f")"; fi
+        if ftp -f "$URL/$PACK/$f" -o "$OUT/$(basename "$f")" 2>/dev/null; then
+            echo "got $f ($(ftp -s -I "$URL/$PACK/$f" 2>/dev/null | grep -i '^Last-Modified' | cut -d' ' -f2- | tr -d '\r'))"
+            n=$((n + 1))
+        else
+            rm -f "$OUT/$(basename "$f")"
+        fi
     done
-    for c in $(curl -sS --connect-timeout 5 "$URL/$PACK/settings/" | grep -oE 'crash-[^ ]+\.txt' || true); do
+    [ "$n" -gt 0 ] || echo "no log files on the console"
+    for c in $(curl -s --connect-timeout 5 "$URL/$PACK/settings/" | grep -oE 'crash-[^ ]+\.txt' || true); do
         ftp -f "$URL/$PACK/settings/$c" -o "$OUT/$c" && echo "got settings/$c"
     done
     [ -z "${2:-}" ] && ln -sfn "$(basename "$OUT")" "$BUILD/logs/latest"
-    dumps=$(curl -sS --connect-timeout 5 "$URL/ux0:/data/" | grep -oE '[^ ]+\.psp2dmp(\.gz)?$' || true)
+    dumps=$(curl -s --connect-timeout 5 "$URL/ux0:/data/" | grep -oE '[^ ]+\.psp2dmp(\.gz)?' || true)
     [ -n "$dumps" ] && { echo "crash dumps on the console ($0 get ux0:/data/<name>):"; echo "$dumps" | sed 's/^/  /'; }
     echo "logs in $OUT"
     ;;
