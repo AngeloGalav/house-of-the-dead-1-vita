@@ -73,6 +73,9 @@ On the console:
       - the PC Mode extras' portraits are not made on the console (~100 MB of textures);
       - no next chapter's world loaded ahead (HOTD_NO_VIEW_PREFETCH);
       - the Remake menu's layers at the screen's 544 lines (they were 1692 x 960, composed by the CPU).
+      - main_data mapped in the runtime's memory onto the loaders' shared copy (`Mem::alias`: 48 MB less);
+      - arcade texture shades packed two a byte (2 MB a texture set, in RAM and VRAM; the Cg unpacks them);
+      - the sound ROMs' "read once" copies freed once the board has its own.
 
 ## To do (in order)
 
@@ -81,9 +84,9 @@ On the console:
    - which way `gl_FragCoord` (`vglFrag`) goes on the framebuffer and on FBOs;
    - the matrices' order (`mul(v, M)`);
    - the arcade and PC texture atlases.
-3. Memory, still to cut:
-   - every arcade texture area is a 4 MB R8 atlas (~12 per stage): 4 bits per texel would halve it;
-   - `Host::load` copies the ROM regions into `Mem` again;
+3. Memory, still to cut (`vita_boot.txt` logs every allocation of 4 MB or more with its caller; the module loads
+   0x74000 above the ELF's addresses, so subtract that before `addr2line`):
+   - the polygons (32 MB) and textures (16 MB) ROM regions stay loaded for the next chapter's load;
    - the front end reads `main_data` again;
    - Chapter 1's world is preloaded in the background.
 4. Performance:
