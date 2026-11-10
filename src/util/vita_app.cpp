@@ -14,6 +14,7 @@
 #include <psp2/kernel/sysmem.h>
 #include <psp2/kernel/threadmgr.h>
 #include <psp2/power.h>
+#include <psp2/rtc.h>
 
 #include <cstdarg>
 #include <cstdio>
@@ -135,6 +136,25 @@ extern "C" int __wrap_main(int argc, char* argv[])
          exists(std::string(kData) + "/pc/THOTD.EXE") ? "found" : "MISSING");
     argvOut.push_back(nullptr);
 
+    // the addresses in this log (callers of big allocations) are the loaded module's: this function's address against
+    // its ELF symbol (arm-vita-eabi-nm build-vita/hotd | grep __wrap_main) gives the offset to subtract for addr2line
+    boot("code: __wrap_main at %p", reinterpret_cast<void*>(&__wrap_main));
+    // a heartbeat: the heap in use once a second while it changes (which part of the start-up takes the memory, against
+    // hotd.log's times)
+    sceKernelStartThread(sceKernelCreateThread("heapbeat", [](SceSize, void*) -> int {
+        unsigned last = ~0u;
+        for (;;) {
+            const unsigned mb = unsigned(mallinfo().uordblks >> 20);
+            if (mb != last) {
+                SceDateTime t{};
+                sceRtcGetCurrentClockLocalTime(&t);
+                boot("%02d:%02d:%02d heap in use %u MB", t.hour, t.minute, t.second, mb);
+                last = mb;
+            }
+            sceKernelDelayThread(1000 * 1000);
+        }
+        return 0;
+    }, 0x10000100, 16 * 1024, 0, SCE_KERNEL_CPU_MASK_USER_2, nullptr), 0, nullptr);
     // the game on its own thread with a large stack (the main thread's is small; the game has big locals), on the
     // first core; its workers float on the others
     static Start start{int(args.size()), argvOut.data()};
