@@ -1,88 +1,106 @@
-# Port PS Vita: stato
+# PS Vita port: status
 
-Ultimo aggiornamento: 2026-11-10. **I test si fanno solo sulla console** (Vita3K non è più usato).
+Last updated: 2026-11-10. **Tests run on the console only** (Vita3K is no longer used).
 
-## In breve
+## In short
 
-La VPK si costruisce in Docker. In Vita3K il gioco si avvia, controlla ROM e file PC (tutti validi), avvia vitaGL,
-compila gli shader Cg, apre audio e scheda audio arcade e presenta frame. Poi Vita3K stesso crasha traducendo il
-world shader: è un limite dell'emulatore, non un errore del gioco. **Sulla console vera non è ancora stato visto
-funzionare.** Il primo tentativo, una build più vecchia, ha bloccato tutta la Vita; i log di quel tentativo non sono
-ancora stati letti.
+The VPK (12 MB) builds in Docker. In Vita3K the game started, checked the ROMs and the PC files (all valid), started
+vitaGL, compiled the Cg shaders, opened the audio and the arcade sound board and presented frames, before Vita3K
+itself crashed. **It has not yet been seen working on a real console.** The first try, an older build, froze the
+whole Vita; this build fixes the uniform writes that broke the heap and the memory run out at start-up, both likely
+causes.
 
-## Come si usa
+## How to use it
 
-| Passo | Comando |
+| Step | Command |
 |---|---|
-| Build (immagine Docker la prima volta) | `vita/build.sh` → `build-vita/hotd-rewrithe.vpk` |
-| Dati dai file del giocatore | `vita/repack.sh hotd.zip "<...>.cue"` → `build-vita/data/hotd-rewrithe/` (166 MB) |
-| Test del compilatore Cg (Vita3K o console) | `vita/build.sh shadertest` → `build-vita-shadertest/shadertest.vpk` |
-| Console: indirizzo, VPK, dati, eboot, log | `vita/console.sh ip <ip>`, `vpk`, `data`, `install`, `pull` |
+| Build (the Docker image the first time) | `vita/build.sh` → `build-vita/hotd-rewrithe.vpk` |
+| Build with vitaGL's checks and GL error log | `vita/build.sh gldebug` → `build-vita-gldebug/hotd-rewrithe.vpk` |
+| The data, from the player's files | `vita/repack.sh hotd.zip "<...>.cue"` → `build-vita/data/hotd-rewrithe/` (166 MB) |
+| The Cg compiler test homebrew | `vita/build.sh shadertest` → `build-vita-shadertest/shadertest.vpk` |
+| Console: address, VPK, data, eboot, logs | `vita/console.sh ip <ip>`, `vpk`, `data`, `install`, `pull` |
 
-Sulla console:
-- `ux0:data/hotd-rewrithe/` contiene `hotd.zip`, `pc/` e `pc/Music/`.
-- Serve anche `ur0:data/libshacccg.suprx`.
-- I log stanno in `ux0:data/hotd-rewrithe/`: `vita_boot.txt`, `stderr.txt` e `settings/hotd.log`.
+On the console:
+- `ux0:data/hotd-rewrithe/` holds `hotd.zip`, `pc/` and `pc/Music/`.
+- `ur0:data/libshacccg.suprx` is needed too.
+- The logs are in `ux0:data/hotd-rewrithe/`: `vita_boot.txt`, `stderr.txt` and `settings/hotd.log`.
 
-## Fatto
+## Done
 
-- [x] Docker: VitaSDK pinnato per digest, vitaGL `c2b3b8ab` (NO_DEBUG, NO_SPLASHSCREEN), Musashi, SCSP di MAME,
-      stb e dr_libs agli stessi commit della CI, m68kops generato nell'immagine.
-- [x] CMake: target Vita (`HOTD_GAME_ONLY`); tutti i sorgenti compilano; link con `--wrap` (main, SDL_GL_*, finestra,
-      printf, malloc), pthread whole-archive e padding del segmento testo per `vita-elf-create`.
-- [x] Repack in Python: estrae dal `.cue`/`.bin` (o da una cartella installata) i 156 file verificati più altri 38 file
-      del gioco e ripping dell'audio CD in OGG (tracce 2 e 6 scambiate come fa il setup originale).
-- [x] VPK: eboot, param.sfo (`HOTD00001`, APP_VER dalla versione del progetto, ATTRIBUTE2=12), LiveArea neutra
-      (mirino, nessuna grafica del gioco), cartella `data/` del gioco.
-- [x] Avvio: clock al massimo, heap newlib da 300 MB, gioco su un thread con stack da 4 MB, argomenti verso
-      `ux0:data/hotd-rewrithe`, finestra fissa 960×544.
-- [x] Log: `vita_boot.txt` (passi d'avvio, eccezioni non gestite, out-of-memory con dimensione e uso dell'heap);
-      con `ux0:data/hotd-rewrithe/bigalloc.txt` presente, anche ogni allocazione da 128 KB in su con il chiamante.
-- [x] Grafica: percorso OpenGL ES del port Quest più lo shim `render/gl_vita.cpp` su vitaGL:
-      - i 13 shader GLSL 3.30 riscritti in Cg (`render/vita_shaders.cpp`); compilano tutti con il compilatore della
-        console e finiscono nella cache `ux0:data/hotd-rewrithe/shaders/`;
-      - `gl_VertexID` come attributo 15;
-      - `gl_FragCoord` da WPOS;
-      - texture array come atlante 2D;
-      - texture R16UI come luminanza+alfa, upload float/half/interi convertiti.
-- [x] printf su stb_sprintf: la newlib della VitaSDK non ha `%zu` e crashava.
-- [x] Uniform sicuri su vitaGL: le location sono dello shim (vitaGL usa puntatori a record che libera); ogni scrittura
-      è tagliata alla dimensione dichiarata nel Cg; tutti gli array uniform sono `float4` (vitaGL scriveva gli array
-      `float`/`float3` oltre il buffer, nella heap di newlib).
-- [x] VPK da 28 a 12 MB: eboot senza simboli, niente font e testi di cinese e giapponese, solo le icone PlayStation.
-- [x] Build `vita/build.sh gldebug`: vitaGL con i controlli e il log degli errori, heap di vitaGL sorvegliate.
-- [x] Memoria:
-      - pagine degli sprite PC decodificate solo quando servono, con cache LRU da 24 MB (prima ~290 MB);
-      - regioni ROM arcade condivise tra i lettori (`readShared`);
-      - niente sfondo animato e niente runtime per le anteprime delle impostazioni.
+- [x] Docker:
+      - VitaSDK pinned by digest;
+      - vitaGL `c2b3b8ab` (NO_DEBUG, NO_SPLASHSCREEN), plus a checking build of it for `gldebug`;
+      - Musashi, MAME's SCSP, stb and dr_libs at the CI's commits;
+      - m68kops generated in the image.
+- [x] CMake: the Vita target (`HOTD_GAME_ONLY`):
+      - every source compiles;
+      - the link uses `--wrap` (main, SDL_GL_*, the window, printf, malloc), pthread as a whole archive, and padding
+        of the text segment for `vita-elf-create`;
+      - the eboot is stripped.
+- [x] Repack in Python: from the `.cue`/`.bin` (or an installed folder) it takes the 156 checked files, 38 more of
+      the game's files, and the CD audio ripped to OGG (tracks 2 and 6 swapped, as the original setup does).
+- [x] VPK (12 MB):
+      - eboot and param.sfo (`HOTD00001`, APP_VER from the project's version, ATTRIBUTE2=12);
+      - a neutral LiveArea (a crosshair, none of the game's art);
+      - the game's `data/` folder, without Chinese and Japanese and with the PlayStation button prompts only.
+- [x] Start-up:
+      - clocks at their highest;
+      - a 300 MB newlib heap;
+      - the game on a thread with a 4 MB stack;
+      - arguments pointing at `ux0:data/hotd-rewrithe`;
+      - a fixed 960×544 window.
+- [x] Logs:
+      - `vita_boot.txt`: the start-up's steps, uncaught exceptions, out-of-memory with the size and the heap's use;
+      - with `ux0:data/hotd-rewrithe/bigalloc.txt` present, also every allocation of 128 KB or more, with its caller;
+      - every log line also goes through sceClibPrintf.
+- [x] Graphics: the Quest port's OpenGL ES path, plus the `render/gl_vita.cpp` shim on vitaGL:
+      - the 13 GLSL 3.30 shaders rewritten in Cg (`render/vita_shaders.cpp`), compiled on the console and cached in
+        `ux0:data/hotd-rewrithe/shaders/`;
+      - `gl_VertexID` as attribute 15;
+      - `gl_FragCoord` from WPOS;
+      - texture arrays as a 2D atlas;
+      - R16UI textures as luminance+alpha;
+      - float, half and integer uploads converted.
+- [x] Uniforms safe on vitaGL:
+      - the shim hands out its own locations (vitaGL's are pointers to records it frees on a relink or a delete);
+      - every write is cut to the size the Cg declares;
+      - every uniform array is `float4` (vitaGL wrote `float` / `float3` arrays past their buffer, into newlib's heap).
+- [x] printf on stb_sprintf: the VitaSDK's newlib has no `%zu` and crashed on it.
+- [x] Memory:
+      - the PC sprite pages are decoded on first use, with an LRU cache (it was ~290 MB);
+      - the arcade ROM regions are shared between the parts that read them (`readShared`);
+      - no live menu background and no runtime for the settings pictures;
+      - the PC Mode extras' portraits are not made on the console (~100 MB of textures).
 
-## Da fare (in ordine)
+## To do (in order)
 
-1. **Console:** leggere i log del primo crash e provare questa build.
-2. Verificare a schermo:
-   - verso di `gl_FragCoord` (`vglFrag`) su framebuffer e FBO;
-   - ordine delle matrici (`mul(v, M)`);
-   - atlante delle texture arcade e PC.
-3. Memoria ancora da ridurre:
-   - `Host::load` copia di nuovo le regioni ROM dentro `Mem`;
-   - il frontend rilegge `main_data`;
-   - pre-caricamento in background del mondo del capitolo 1.
-4. Prestazioni: il world shader legge fino a ~12 texture per pixel con il filtro arcade; si può partire con Filter
-   Off sulla Vita, mezza precisione dove possibile, risoluzione interna ridotta.
-5. Comandi:
-   - mappatura del pad Vita (SDL lo vede come "PSVita Controller");
-   - touch frontale come pistola (eventi touch → mouse di SDL);
-   - pannello posteriore per ricaricare.
-6. Pacing a 30/60 fps con `sceDisplayGetVcount` (vedi la skill `vita-port`).
-7. Online (SceNet non inizializzato), aggiornamenti e collegamenti desktop: esclusi sulla Vita.
+1. **Console:** run this build and read its logs.
+2. Check on screen:
+   - which way `gl_FragCoord` (`vglFrag`) goes on the framebuffer and on FBOs;
+   - the matrices' order (`mul(v, M)`);
+   - the arcade and PC texture atlases.
+3. Memory, still to cut:
+   - every arcade texture area is a 4 MB R8 atlas (~12 per stage): 4 bits per texel would halve it;
+   - `Host::load` copies the ROM regions into `Mem` again;
+   - the front end reads `main_data` again;
+   - Chapter 1's world is preloaded in the background.
+4. Performance:
+   - the world shader reads up to ~12 textures per pixel with the arcade filter;
+   - possible cuts: Filter Off by default on the Vita, half precision where it is safe, a lower internal resolution.
+5. Controls:
+   - the Vita pad's mapping (SDL sees a "PSVita Controller");
+   - the front touch screen as the gun (touch events → SDL's mouse);
+   - the rear touch pad to reload.
+6. 30/60 fps pacing with `sceDisplayGetVcount` (see the `vita-port` skill).
+7. Online (SceNet is not started), update checks and desktop shortcuts: left out on the Vita.
 
-## Tolto o ridotto sulla Vita (finora)
+## Left out or cut on the Vita (so far)
 
-- Draw Depth "Arcade Sort", key band per pixel, texture pack, id di debug: assenti dal world shader Cg.
-- Filtro CRT, VR: non compilati per la Vita.
-- Sprite 2D: niente look marrone, niente colore del sangue e niente Rainbow Blood sulle pagine sprite.
-- Microtexture arcade e tagli "Clean Edges"/"Dithered": il world shader Cg usa il taglio "Smooth".
-- Sfondo animato del menu: Auto lo spegne sulla Vita (SGX543 trattata come grafica debole).
-- Lingue: niente cinese e giapponese.
-- Foto dei personaggi extra di PC Mode: non generate sulla console (~100 MB di texture); usate se presenti in
-  `settings/pmportraits_*` (copiabili da un'installazione PC).
+- Draw Depth "Arcade Sort", the per-pixel key band, texture packs and debug ids: not in the Cg world shader.
+- The CRT filter and VR: not built for the Vita.
+- 2D sprites: no brown look, no blood colour and no Rainbow Blood on the sprite pages.
+- The arcade microtexture and the "Clean Edges" / "Dithered" cuts: the Cg world shader uses the "Smooth" cut.
+- The live menu background: Auto turns it off on the Vita (the SGX543 counts as weak graphics).
+- Languages: no Chinese and no Japanese.
+- The PC Mode extras' portraits: not made on the console; used when they are in `settings/pmportraits_*` (they can be
+  copied from a PC install).
