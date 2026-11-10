@@ -14,11 +14,14 @@
 #include "render/vita_shaders.h"
 
 #include <SDL3/SDL.h>
+#include <psp2/gxm.h>
+#include <psp2/kernel/clib.h>
 #include <psp2/display.h>
 #include <psp2/io/stat.h>
 #include <vitaGL.h>
 #include <vitashark.h>
 
+#include <algorithm>
 #include <cstdint>
 #include <malloc.h>
 #include <cstdio>
@@ -46,6 +49,7 @@ struct Shader {
     const hotd::vita::CgShader* cg = nullptr;
     bool compiled = false;
     std::string log;
+    std::vector<uint8_t> gxp;   // the compiled program (its uniforms' sizes: see vGetUniformLocation)
 };
 std::map<GLuint, Shader> gShaders;
 
@@ -54,9 +58,26 @@ struct Program {
     bool linked = false;
     bool vid = false;
     GLint frag = -1, atlas = -1, atlasInv = -1, viewport = -1;
+    uint32_t gen = 0;                       // which link (vitaGL's uniforms are made again at each)
+    std::map<std::string, GLint> handles;   // uniform name -> the location handed to the game
+    std::vector<std::vector<uint8_t>> gxp;  // its programs as linked (the game deletes its shaders after the link)
 };
 std::map<GLuint, Program> gPrograms;
 GLuint gCurrent = 0;
+uint32_t gLinks = 0;
+
+// the uniform locations the game gets: small numbers of our own. vitaGL's are pointers to its uniform records, which a
+// relink or a delete frees; a location the game kept, or one of another program than the bound one, would then write
+// into freed memory (Vita3K: a crash in glUniform1i, and vitaGL's allocator broken). Each glUniform* finds the bound
+// program's live location by the name instead.
+struct Loc {
+    GLuint prog;
+    uint32_t gen;
+    std::string name;
+    GLint vgl;
+    int comps = 0, elems = 1;   // as the Cg declares it (a matrix: its rows as elements); comps 0: not known
+};
+std::vector<Loc> gLocs;   // location - 1 -> its record
 
 uint64_t fnv64(const char* s, uint64_t h = 0xcbf29ce484222325ull)
 {
@@ -122,6 +143,7 @@ void vCompileShader(GLuint shader)
     std::vector<uint8_t> bin;
     if (readFile(path, bin)) {
         vglShaderGxpBinary(1, &shader, bin.data(), GLsizei(bin.size()));
+        s.gxp = std::move(bin);
         s.compiled = true;
         return;
     }
@@ -144,6 +166,7 @@ void vCompileShader(GLuint shader)
         return;
     }
     vglShaderGxpBinary(1, &shader, gxp, GLsizei(size));   // (vitaGL copies it)
+    s.gxp.assign(reinterpret_cast<const uint8_t*>(gxp), reinterpret_cast<const uint8_t*>(gxp) + size);
     sceIoMkdir(kShaderCache, 0777);
     if (FILE* f = std::fopen(path, "wb")) {
         std::fwrite(gxp, 1, size, f);
@@ -213,6 +236,9 @@ void vLinkProgram(GLuint p)
     if (!vs || !fs) return;
     glLinkProgram(p);
     pr.linked = true;
+    pr.gxp.clear();
+    for (GLuint sh : pr.shaders) pr.gxp.push_back(gShaders[sh].gxp);
+    pr.gen = ++gLinks;
     pr.frag = glGetUniformLocation(p, "vglFrag");
     pr.atlas = glGetUniformLocation(p, "vglAtlas");
     pr.atlasInv = glGetUniformLocation(p, "vglAtlasInv");
@@ -235,18 +261,207 @@ void vGetProgramInfoLog(GLuint, GLsizei size, GLsizei* length, GLchar* log)
 
 // a program not linked here (a shader without Cg, the per-pixel depth programs): no uniforms (vitaGL would hand out
 // locations into nothing, and glUniform* then reads a null parameter)
+#ifdef HOTD_VITA_GLDEBUG
+void snapRecord(GLint handle);
+#endif
 GLint vGetUniformLocation(GLuint p, const GLchar* name)
 {
     auto it = gPrograms.find(p);
-    if (it == gPrograms.end() || !it->second.linked) return -1;
+    if (it == gPrograms.end() || !it->second.linked || !name) return -1;
+    Program& pr = it->second;
+    auto h = pr.handles.find(name);
+    if (h != pr.handles.end()) return h->second;
     const GLint loc = glGetUniformLocation(p, name);
-    return loc == 0 ? -1 : loc;
+    if (loc == 0 || loc == -1) return -1;
+    Loc l{p, pr.gen, name, loc};
+    // its size in the Cg: vitaGL writes what a glUniform* call gives without looking (a larger call writes past it,
+    // into the uniforms after it or vitaGL's heap)
+    for (const std::vector<uint8_t>& bin : pr.gxp) {
+        if (bin.empty()) continue;
+        const auto* gp = reinterpret_cast<const SceGxmProgram*>(bin.data());
+        if (const SceGxmProgramParameter* prm = sceGxmProgramFindParameterByName(gp, name)) {
+            l.comps = int(sceGxmProgramParameterGetComponentCount(prm));
+            l.elems = std::max(1, int(sceGxmProgramParameterGetArraySize(prm)));
+            break;
+        }
+    }
+    gLocs.push_back(l);
+    const GLint handle = GLint(gLocs.size());
+    pr.handles[name] = handle;
+#ifdef HOTD_VITA_GLDEBUG
+    snapRecord(handle);
+#endif
+    return handle;
 }
+
+// the bound program's vitaGL location for a location the game has (0: none, skip the call); *out its record
+GLint liveLoc(GLint handle, const Loc** out = nullptr)
+{
+    if (handle <= 0 || size_t(handle) > gLocs.size() || gCurrent == 0) return 0;
+    Loc& l = gLocs[size_t(handle) - 1];
+    auto it = gPrograms.find(gCurrent);
+    if (it == gPrograms.end() || !it->second.linked) return 0;
+    Program& pr = it->second;
+    if (l.prog != gCurrent) {   // (another program's location: the bound one's uniform of that name)
+        static std::map<std::string, int> told;
+        if (told[l.name]++ == 0) SDL_Log("vita: uniform %s set with another program's location", l.name.c_str());
+        const GLint mine = vGetUniformLocation(gCurrent, l.name.c_str());
+        return mine > 0 && gLocs[size_t(mine) - 1].prog == gCurrent ? liveLoc(mine, out) : 0;
+    }
+    if (l.gen != pr.gen) {   // linked again (or a new program with a deleted one's number): look it up again
+        l.vgl = glGetUniformLocation(gCurrent, l.name.c_str());
+        l.gen = pr.gen;
+    }
+    if (out) *out = &l;
+    return l.vgl == -1 ? 0 : l.vgl;
+}
+
+#ifdef HOTD_VITA_GLDEBUG
+// the gldebug build: vitaGL's uniform records (in newlib's heap) checked at every call into this layer; the first
+// that changed says between which two calls the heap was written over
+struct Snap {
+    GLint vgl;
+    uint32_t w[4];
+};
+std::map<GLint, Snap> gSnaps;   // handle -> its record as first seen
+const char* gPrevCall = "";
+void checkRecords(const char* here)
+{
+    static bool told = false;
+    for (auto& [h, sn] : gSnaps) {
+        const Loc& l = gLocs[size_t(h) - 1];
+        if (l.vgl != sn.vgl) { sn.vgl = l.vgl; std::memcpy(sn.w, reinterpret_cast<const void*>(intptr_t(-l.vgl)), 16); continue; }
+        const uint32_t* now = reinterpret_cast<const uint32_t*>(intptr_t(-l.vgl));
+        if (std::memcmp(now, sn.w, 12) != 0 && !told) {   // (ptr, fptr, vptr: not the sampler unit)
+            told = true;
+            sceClibPrintf("vita: uniform record of %s (program %u) written over between %s and %s: %08x %08x %08x %08x -> "
+                          "%08x %08x %08x %08x\n", l.name.c_str(), l.prog, gPrevCall, here, sn.w[0], sn.w[1], sn.w[2],
+                          sn.w[3], now[0], now[1], now[2], now[3]);
+        }
+    }
+    gPrevCall = here;
+}
+void snapRecord(GLint handle)
+{
+    const Loc& l = gLocs[size_t(handle) - 1];
+    if (gSnaps.count(handle) || l.vgl == -1 || l.vgl == 0) return;
+    Snap sn{l.vgl, {}};
+    std::memcpy(sn.w, reinterpret_cast<const void*>(intptr_t(-l.vgl)), 16);
+    gSnaps[handle] = sn;
+}
+#define DBGCHECK(n) checkRecords(n)
+#else
+#define DBGCHECK(n) (void)0
+#endif
+
+// floats into a uniform at its Cg size: comps x n given, written as the uniform's own comps x elems (cut or zeroed)
+void putFloats(GLint v, const Loc& l, const GLfloat* x, int comps, GLsizei n)
+{
+    if (l.comps == 0) {   // (not found in the programs: as given)
+        static std::map<std::string, int> told;
+        if (told[l.name]++ == 0) SDL_Log("vita: uniform %s: its size not found in the Cg", l.name.c_str());
+        switch (comps) {
+        case 1: glUniform1fv(v, n, x); break;
+        case 2: glUniform2fv(v, n, x); break;
+        case 3: glUniform3fv(v, n, x); break;
+        default: glUniform4fv(v, n, x); break;
+        }
+        return;
+    }
+    const int c = std::clamp(l.comps, 1, 4);
+    const GLsizei m = std::min<GLsizei>(n, l.elems);
+    const bool packed = comps == 1 && c == 4 && (n > 1 || l.elems > 1);
+    if (!packed && (comps != c || n > l.elems)) {
+        static std::map<std::string, int> told;
+        if (told[l.name]++ == 0)
+            SDL_Log("vita: uniform %s set as %d x %d floats, the Cg has %d x %d: cut to its size", l.name.c_str(), int(n),
+                    comps, l.elems, c);
+    }
+    if (m <= 0) return;
+    const GLfloat* src = x;
+    std::vector<GLfloat> tmp;
+    if (comps == 1 && c == 4 && (n > 1 || l.elems > 1)) {   // a float array as a float4 one (render/vita_shaders.cpp)
+        const GLsizei q = std::min<GLsizei>((n + 3) / 4, l.elems);
+        tmp.assign(size_t(q) * 4, 0.0f);
+        std::memcpy(tmp.data(), x, sizeof(GLfloat) * std::min<size_t>(size_t(n), tmp.size()));
+        glUniform4fv(v, q, tmp.data());
+        return;
+    }
+    if (comps != c) {
+        tmp.assign(size_t(m) * c, 0.0f);
+        for (GLsizei i = 0; i < m; ++i)
+            for (int k = 0; k < std::min(c, comps); ++k) tmp[size_t(i) * c + k] = x[size_t(i) * comps + k];
+        src = tmp.data();
+    }
+    switch (c) {
+    case 1: glUniform1fv(v, m, src); break;
+    case 2: glUniform2fv(v, m, src); break;
+    case 3: glUniform3fv(v, m, src); break;
+    default: glUniform4fv(v, m, src); break;
+    }
+}
+
+#define LIVE(loc) const GLint v = liveLoc(loc); if (v == 0) return
+void vUniform1i(GLint loc, GLint x)
+{
+    DBGCHECK("vUniform1i");
+    LIVE(loc);
+#ifdef HOTD_VITA_GLDEBUG
+    sceClibPrintf("vita: Uniform1i %s = %d (program %u, handle %d, vitaGL %d)\n", gLocs[size_t(loc) - 1].name.c_str(), x,
+                  gCurrent, loc, v);
+#endif
+    glUniform1i(v, x);
+}
+#define LIVEL(loc) const Loc* l = nullptr; const GLint v = liveLoc(loc, &l); if (v == 0 || !l) return
+void vUniform1f(GLint loc, GLfloat x) { DBGCHECK("vUniform1f"); LIVEL(loc); putFloats(v, *l, &x, 1, 1); }
+void vUniform2f(GLint loc, GLfloat x, GLfloat y) { DBGCHECK("vUniform2f"); LIVEL(loc); const GLfloat a[] = {x, y}; putFloats(v, *l, a, 2, 1); }
+void vUniform3f(GLint loc, GLfloat x, GLfloat y, GLfloat z) { DBGCHECK("vUniform3f"); LIVEL(loc); const GLfloat a[] = {x, y, z}; putFloats(v, *l, a, 3, 1); }
+void vUniform4f(GLint loc, GLfloat x, GLfloat y, GLfloat z, GLfloat w)
+{
+    DBGCHECK("vUniform4f");
+    LIVEL(loc);
+    const GLfloat a[] = {x, y, z, w};
+    putFloats(v, *l, a, 4, 1);
+}
+void vUniform1fv(GLint loc, GLsizei n, const GLfloat* x) { DBGCHECK("vUniform1fv"); LIVEL(loc); putFloats(v, *l, x, 1, n); }
+void vUniform3fv(GLint loc, GLsizei n, const GLfloat* x) { DBGCHECK("vUniform3fv"); LIVEL(loc); putFloats(v, *l, x, 3, n); }
+// a matrix: only into a Cg matrix of its size (rows of its width), as many as the Cg has
+bool matrixFits(const Loc& l, int dim, GLsizei& n)
+{
+    if (l.comps == 0) return true;
+    // (GXM gives a matrix as rows of its width, or as one parameter of all its floats)
+    const int rows = l.comps == dim * dim ? l.elems * dim : l.comps == dim ? l.elems : 0;
+    const GLsizei fit = std::min<GLsizei>(n, rows / dim);
+    if (rows == 0 || fit != n) {
+        static std::map<std::string, int> told;
+        if (told[l.name]++ == 0)
+            SDL_Log("vita: uniform %s set as %d %dx%d matrices, the Cg has %d rows of %d", l.name.c_str(), int(n), dim,
+                    dim, l.elems, l.comps);
+        if (rows == 0) return false;
+    }
+    n = fit;
+    return n > 0;
+}
+void vUniformMatrix3fv(GLint loc, GLsizei n, GLboolean t, const GLfloat* x)
+{
+    DBGCHECK("vUniformMatrix3fv");
+    LIVEL(loc);
+    if (matrixFits(*l, 3, n)) glUniformMatrix3fv(v, n, t, x);
+}
+void vUniformMatrix4fv(GLint loc, GLsizei n, GLboolean t, const GLfloat* x)
+{
+    DBGCHECK("vUniformMatrix4fv");
+    LIVEL(loc);
+    if (matrixFits(*l, 4, n)) glUniformMatrix4fv(v, n, t, x);
+}
+#undef LIVEL
+#undef LIVE
 
 GLboolean vIsProgram(GLuint p) { return gPrograms.count(p) ? GL_TRUE : GL_FALSE; }
 
 void vUseProgram(GLuint p)
 {
+    DBGCHECK("vUseProgram");
     gCurrent = p;
     glUseProgram(p);
 }
@@ -269,36 +484,42 @@ GLuint gTex2D[32] = {};
 
 void vBindFramebuffer(GLenum target, GLuint fbo)
 {
+    DBGCHECK("vBindFramebuffer");
     gFbo = fbo;
     glBindFramebuffer(target, fbo);
 }
 
 void vFramebufferTexture2D(GLenum target, GLenum attachment, GLenum textarget, GLuint texture, GLint level)
 {
+    DBGCHECK("vFramebufferTexture2D");
     if (attachment == GL_COLOR_ATTACHMENT0 && gTexHeight.count(texture)) gFboHeight[gFbo] = gTexHeight[texture];
     glFramebufferTexture2D(target, attachment, textarget, texture, level);
 }
 
 void vViewport(GLint x, GLint y, GLsizei w, GLsizei h)
 {
+    DBGCHECK("vViewport");
     gViewport[0] = x, gViewport[1] = y, gViewport[2] = w, gViewport[3] = h;
     glViewport(x, y, w, h);
 }
 
 void vBindBuffer(GLenum target, GLuint b)
 {
+    DBGCHECK("vBindBuffer");
     if (target == GL_ARRAY_BUFFER) gArrayBuffer = b;
     glBindBuffer(target, b);
 }
 
 void vActiveTexture(GLenum unit)
 {
+    DBGCHECK("vActiveTexture");
     gUnit = std::min<GLuint>(unit - GL_TEXTURE0, 31);
     glActiveTexture(unit);
 }
 
 void vBindTexture(GLenum target, GLuint tex)
 {
+    DBGCHECK("vBindTexture");
     if (target == kTexture2DArray) {
         gArrayOn[gUnit] = tex;
         glBindTexture(GL_TEXTURE_2D, tex);
@@ -312,6 +533,7 @@ GLuint boundTex() { return gArrayOn[gUnit] ? gArrayOn[gUnit] : gTex2D[gUnit]; }
 
 void vTexParameteri(GLenum target, GLenum pname, GLint param)
 {
+    DBGCHECK("vTexParameteri");
     if (target == kTexture2DArray) {
         target = GL_TEXTURE_2D;
         // (an atlas has no mip levels of its own: a layer's smaller levels would mix with its neighbours')
@@ -322,6 +544,7 @@ void vTexParameteri(GLenum target, GLenum pname, GLint param)
 
 void vGenerateMipmap(GLenum target)
 {
+    DBGCHECK("vGenerateMipmap");
     if (target == kTexture2DArray) return;   // (see vTexParameteri)
     glGenerateMipmap(target);
 }
@@ -371,19 +594,34 @@ void noteUpload(const char* what, GLint internal, GLenum format, GLenum type)
     if (seen[k]++ == 0) SDL_Log("vita: upload %s", k);
 }
 
+// a texture of 1 MB or more: its size and vitaGL's free memory after (hotd.log; vitaGL's pools are what is left of
+// the RAM after newlib's heap, plus the VRAM)
+void bigTexture(const char* what, GLsizei w, GLsizei h, GLint internal)
+{
+    const int bpp = internal == GL_RGBA ? 4 : internal == GL_LUMINANCE_ALPHA ? 2 : internal == GL_RGB ? 3 : 1;
+    const size_t bytes = size_t(w) * size_t(h) * size_t(bpp);
+    if (bytes < (1u << 20)) return;
+    SDL_Log("vita: %s %d x %d (%u KB); vitaGL free: %u KB (RAM %u KB, VRAM %u KB)", what, int(w), int(h),
+            unsigned(bytes >> 10), unsigned(vglMemFree(VGL_MEM_ALL) >> 10), unsigned(vglMemFree(VGL_MEM_RAM) >> 10),
+            unsigned(vglMemFree(VGL_MEM_VRAM) >> 10));
+}
+
 void vTexImage2D(GLenum target, GLint level, GLint internal, GLsizei w, GLsizei h, GLint border, GLenum format,
                              GLenum type, const void* data)
 {
+    DBGCHECK("vTexImage2D");
     std::vector<uint8_t> conv;
     convertUpload(internal, format, type, w, h, data, conv);
     if (level == 0) gTexHeight[boundTex()] = h;
     noteUpload("TexImage2D", internal, format, type);
+    bigTexture("TexImage2D", w, h, internal);
     glTexImage2D(target, level, internal, w, h, border, format, type, data);
 }
 
 void vTexSubImage2D(GLenum target, GLint level, GLint x, GLint y, GLsizei w, GLsizei h, GLenum format, GLenum type,
                                 const void* data)
 {
+    DBGCHECK("vTexSubImage2D");
     std::vector<uint8_t> conv;
     GLint internal = 0;
     convertUpload(internal, format, type, w, h, data, conv);
@@ -395,6 +633,7 @@ void vTexSubImage2D(GLenum target, GLint level, GLint x, GLint y, GLsizei w, GLs
 void vTexImage3D(GLenum target, GLint level, GLint internal, GLsizei w, GLsizei h, GLsizei d, GLint border,
                              GLenum format, GLenum type, const void* data)
 {
+    DBGCHECK("vTexImage3D");
     if (target != kTexture2DArray || level != 0) return;
     const GLuint tex = boundTex();
     Atlas a;
@@ -410,6 +649,7 @@ void vTexImage3D(GLenum target, GLint level, GLint internal, GLsizei w, GLsizei 
     std::vector<uint8_t> conv;
     const void* none = nullptr;
     convertUpload(internal, format, type, 0, 0, none, conv);
+    bigTexture("TexImage3D (atlas)", a.aw, a.ah, internal);
     glTexImage2D(GL_TEXTURE_2D, 0, internal, a.aw, a.ah, border, format, type, nullptr);
     (void)data;   // (the game uploads every layer with glTexSubImage3D)
 }
@@ -417,6 +657,7 @@ void vTexImage3D(GLenum target, GLint level, GLint internal, GLsizei w, GLsizei 
 void vTexSubImage3D(GLenum target, GLint level, GLint x, GLint y, GLint z, GLsizei w, GLsizei h, GLsizei d,
                                 GLenum format, GLenum type, const void* data)
 {
+    DBGCHECK("vTexSubImage3D");
     if (target != kTexture2DArray || level != 0 || !data) return;
     auto it = gAtlases.find(boundTex());
     if (it == gAtlases.end()) return;
@@ -437,12 +678,14 @@ void vTexSubImage3D(GLenum target, GLint level, GLint x, GLint y, GLint z, GLsiz
 
 void vDeleteTextures(GLsizei n, const GLuint* t)
 {
+    DBGCHECK("vDeleteTextures");
     for (GLsizei i = 0; i < n; ++i) gAtlases.erase(t[i]), gTexHeight.erase(t[i]);
     glDeleteTextures(n, t);
 }
 
 void vVertexAttribIPointer(GLuint index, GLint size, GLenum type, GLsizei stride, const void* offset)
 {
+    DBGCHECK("vVertexAttribIPointer");
     glVertexAttribPointer(index, size, type, GL_FALSE, stride, offset);
 }
 
@@ -495,12 +738,15 @@ void beforeDraw(GLint first, GLsizei count)
 
 void vDrawArrays(GLenum mode, GLint first, GLsizei count)
 {
+    DBGCHECK("vDrawArrays");
     beforeDraw(first, count);
+    DBGCHECK("vDrawArrays: its uniforms set");
     glDrawArrays(mode, first, count);
+    DBGCHECK("vDrawArrays: drawn");
 }
 
 // GPU timers: none (the ES layer's stand-ins are used; these keep vitaGL's names out of it)
-void vGetQueryObjectui64v(GLuint, GLenum, uint64_t* params) { *params = 0; }
+void vGetQueryObjectui64v(GLuint, GLenum, uint64_t* params) { DBGCHECK("vGetQueryObjectui64v"); *params = 0; }
 
 struct Proc {
     const char* name;
@@ -519,6 +765,9 @@ const Proc kProcs[] = {
     P("glTexImage3D", vTexImage3D), P("glTexSubImage3D", vTexSubImage3D), P("glDeleteTextures", vDeleteTextures),
     P("glVertexAttribIPointer", vVertexAttribIPointer), P("glIsVertexArray", vIsVertexArray), P("glIsTexture", vIsTexture),
     P("glDrawArrays", vDrawArrays), P("glGetQueryObjectui64v", vGetQueryObjectui64v),
+    P("glUniform1i", vUniform1i), P("glUniform1f", vUniform1f), P("glUniform2f", vUniform2f), P("glUniform3f", vUniform3f),
+    P("glUniform4f", vUniform4f), P("glUniform1fv", vUniform1fv), P("glUniform3fv", vUniform3fv),
+    P("glUniformMatrix3fv", vUniformMatrix3fv), P("glUniformMatrix4fv", vUniformMatrix4fv),
 };
 #undef P
 
@@ -585,7 +834,9 @@ bool __wrap_SDL_GL_SetSwapInterval(int interval)
 }
 bool __wrap_SDL_GL_SwapWindow(SDL_Window*)
 {
+    DBGCHECK("before the swap");
     vglSwapBuffers(GL_FALSE);
+    DBGCHECK("after the swap");
     return true;
 }
 SDL_FunctionPointer __wrap_SDL_GL_GetProcAddress(const char* name)
