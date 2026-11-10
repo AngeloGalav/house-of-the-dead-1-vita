@@ -2,6 +2,10 @@
 
 #include "game/boot.h"
 
+#ifdef __vita__
+#include "assets/assets.h"
+#endif
+
 #include <cstdio>
 #include <cstring>
 #include <fstream>
@@ -34,7 +38,17 @@ std::vector<uint8_t> readFile(const std::string& path)
 bool Host::load(const std::string& regionsDir, const std::string& snapshot, const std::string& namesTsv, std::string& err)
 {
     const std::vector<uint8_t> rom = readFile(regionsDir + "/maincpu.bin");
+#ifdef __vita__
+    // vita: main_data (32 MB) mapped onto the loaders' shared copy (assets::readShared), its upper half at 0x6000000
+    // too, instead of a read and two copies (out of memory on a console when the attract started)
+    SharedBytes shared;
+    std::string rerr;
+    if (!readShared(regionsDir + "/main_data.bin", shared, rerr)) shared.reset();
+    const std::vector<uint8_t> none;
+    const std::vector<uint8_t>& data = shared ? *shared : none;
+#else
     const std::vector<uint8_t> data = readFile(regionsDir + "/main_data.bin");
+#endif
     const std::vector<uint8_t> copro = readFile(regionsDir + "/copro_data.bin");
     // no snapshot: the work RAM is built from the ROM (game/boot.h); a snapshot is the developer option --snapshot
     const std::vector<uint8_t> ram = snapshot.empty() ? std::vector<uint8_t>(Mem::kRamSize, 0) : readFile(snapshot);
@@ -48,10 +62,16 @@ bool Host::load(const std::string& regionsDir, const std::string& snapshot, cons
     }
     mem_ = std::make_unique<Mem>();
     mem_->load(0, rom);
+#ifdef __vita__
+    mem_->alias(Mem::kData, data.data(), uint32_t(data.size()), shared);
+    if (data.size() > 0x1000000)
+        mem_->alias(0x6000000, data.data() + 0x1000000, uint32_t(data.size() - 0x1000000), shared);
+#else
     mem_->load(Mem::kData, data);
     // the upper half of main_data is also seen at 0x6000000 (the motion data pointers 0xC7540 point there)
     if (data.size() > 0x1000000)
         mem_->load(0x6000000, std::vector<uint8_t>(data.begin() + 0x1000000, data.end()));
+#endif
     mem_->load(Mem::kRam, ram);
     copro_.resize(copro.size() / 4);
     std::memcpy(copro_.data(), copro.data(), copro_.size() * 4);

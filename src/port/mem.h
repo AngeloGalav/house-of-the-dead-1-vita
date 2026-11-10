@@ -44,6 +44,18 @@ public:
         if (!bytes.empty())
             std::memcpy(map(base, uint32_t(bytes.size())), bytes.data(), bytes.size());
     }
+    // maps [base, base + size) onto `bytes` without a copy, kept alive by `keep` (read-only data such as a ROM region
+    // that a loader holds too; vita: main_data's 32 MB once). Not in regions(): never saved or restored. A partial last
+    // page is a copy of its own.
+    void alias(uint32_t base, const uint8_t* bytes, uint32_t size, std::shared_ptr<const void> keep)
+    {
+        const uint32_t whole = size & ~0xFFFu;
+        for (uint32_t o = 0; o < whole; o += 0x1000)
+            page_[(base + o) >> 12] = const_cast<uint8_t*>(bytes) + o;
+        if (whole < size)
+            std::memcpy(map(base + whole, size - whole), bytes + whole, size - whole);
+        keep_.push_back(std::move(keep));
+    }
     bool mapped(uint32_t a) const { return page_[a >> 12] != nullptr; }
     const std::vector<Region>& regions() const { return regions_; }
 
@@ -70,6 +82,7 @@ public:
 private:
     std::vector<uint8_t*> page_ = std::vector<uint8_t*>(size_t(1) << 20);
     std::vector<Region> regions_;
+    std::vector<std::shared_ptr<const void>> keep_;   // (alias)
     uint8_t bad_[0x10000] = {};
 };
 
