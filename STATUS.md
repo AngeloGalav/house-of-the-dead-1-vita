@@ -4,7 +4,7 @@ Last updated: 2026-11-10. **Tests run on the console only** (Vita3K is no longer
 
 ## In short
 
-The VPK (8 MB) builds in Docker. In Vita3K the game started, checked the ROMs and the PC files (all valid), started
+The VPK (7.4 MB) builds in Docker. In Vita3K the game started, checked the ROMs and the PC files (all valid), started
 vitaGL, compiled the Cg shaders, opened the audio and the arcade sound board and presented frames, before Vita3K
 itself crashed. **It has not yet been seen working on a real console.** The first try, an older build, froze the
 whole Vita; this build fixes the uniform writes that broke the heap and the memory run out at start-up, both likely
@@ -39,10 +39,10 @@ On the console:
       - the eboot is stripped.
 - [x] Repack in Python: from the `.cue`/`.bin` (or an installed folder) it takes the 156 checked files, 38 more of
       the game's files, and the CD audio ripped to OGG (tracks 2 and 6 swapped, as the original setup does).
-- [x] VPK (8 MB):
+- [x] VPK (7.4 MB):
       - eboot and param.sfo (`HOTD00001`, APP_VER from the project's version, ATTRIBUTE2=12);
       - a neutral LiveArea (a crosshair, none of the game's art);
-      - the game's `data/` folder, without Chinese, Japanese and Korean and with the PlayStation button prompts only.
+      - the game's `data/` folder, without Chinese, Japanese, Korean, Arabic and Hebrew and with the PlayStation button prompts only.
 - [x] Start-up:
       - clocks at their highest;
       - a 300 MB newlib heap;
@@ -101,6 +101,6 @@ On the console:
 - 2D sprites: no brown look, no blood colour and no Rainbow Blood on the sprite pages.
 - The arcade microtexture and the "Clean Edges" / "Dithered" cuts: the Cg world shader uses the "Smooth" cut.
 - The live menu background: Auto turns it off on the Vita (the SGX543 counts as weak graphics).
-- Languages: no Chinese, Japanese or Korean.
+- Languages: no Chinese, Japanese, Korean, Arabic or Hebrew (Noto Sans the only font).
 - The PC Mode extras' portraits: not made on the console; used when they are in `settings/pmportraits_*` (they can be
   copied from a PC install).
