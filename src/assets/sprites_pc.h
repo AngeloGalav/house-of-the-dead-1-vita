@@ -12,7 +12,10 @@
 #pragma once
 
 #include <cstdint>
+#include <list>
 #include <map>
+#include <memory>
+#include <mutex>
 #include <string>
 #include <vector>
 
@@ -80,6 +83,23 @@ private:
     std::vector<Sprite> sprites_;
     std::map<int, std::vector<uint8_t>> pages_;   // page number -> 256 x 256 RGBA
     std::map<int, std::vector<uint8_t>> brownPages_;   // the same through BROWN.TBL / BROWN.PAL
+    // vita (docs/vita.md): the 574 pages as RGBA (and again in brown) were ~290 MB; there each page is converted from
+    // its raw texels on first use and kept in pages_ up to kLazyKeep pages (the least recently drawn go first). The
+    // brown look, the blood colour's and Rainbow Blood's sprite texels are left out there
+#if defined(__vita__)
+    static constexpr bool kLazy = true;
+#else
+    static constexpr bool kLazy = false;
+#endif
+    static constexpr size_t kLazyKeep = 96;   // (24 MB)
+    std::shared_ptr<const void> lazyRaw_;     // the raw pages (RawPages) the bodies below point into
+    std::map<int, const std::vector<uint8_t>*> lazyBody_;   // page number -> its raw ARGB1555 texels
+    mutable std::list<int> lazyOrder_;        // the converted pages, most recently used first
+    static std::mutex& lazyLock();   // (one for all: the class is copied)
+    mutable std::map<int, std::vector<uint8_t>> lazyPages_;
+    // the page's RGBA (null: none): pages_ / brownPages_, or on the Vita converted now
+    const std::vector<uint8_t>* page(int number) const;
+    bool hasPage(int number) const { return kLazy ? lazyBody_.count(number) != 0 : pages_.count(number) != 0; }
     bool brown_ = false;
     struct Custom { int w = 0, h = 0, ox = 0, oy = 0; std::vector<uint8_t> rgba; };
     std::map<int, Custom> custom_;

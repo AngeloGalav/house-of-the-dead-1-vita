@@ -225,6 +225,16 @@ bool PcSprites::load(const std::string& installDir, std::string& err, int stage,
     std::map<int, const std::vector<uint8_t>*> latest;
     for (const auto& [number, body] : raw->list)
         latest[number] = &body;
+    lazyBody_.clear();
+    {
+        std::lock_guard<std::mutex> g(lazyLock());
+        lazyPages_.clear(), lazyOrder_.clear();
+    }
+    if (kLazy) {   // vita: converted on first use (page()); the grey font aliasing below still applies
+        lazyRaw_ = raw;
+        for (const auto& [number, body] : latest) lazyBody_[number] = body;
+        latest.clear();
+    }
     std::vector<Job> jobs;
     for (const auto& [number, body] : latest)
         jobs.push_back({body, &pages_[number], btbl.empty() ? nullptr : &brownPages_[number]});
@@ -290,6 +300,7 @@ bool PcSprites::load(const std::string& installDir, std::string& err, int stage,
     // hud_player_notice_show 0x50B444 picks them from a fixed table (0x5F2DE8): red with every blood colour, as the
     // arcade's (0x945D0: table 0xCA5FC; no 2D routine reads blood_color). UNVERIFIED (teaser): no PC capture with
     // non-red blood
+    if (kLazy) return true;   // (vita: no blood colour on the sprite pages)
     std::vector<uint16_t> list;
     for (const auto& [number, px] : pages_)
         list.push_back(uint16_t(number));
@@ -363,13 +374,12 @@ void PcSprites::draw(std::vector<uint8_t>& canvas, int id, int x, int y, int cx0
     }
     if (id <= 0 || size_t(id) >= sprites_.size())
         return;
-    const std::map<int, std::vector<uint8_t>>& pages = brown_ ? brownPages_ : pages_;
     const Sprite& sp = sprites_[size_t(id)];
     for (const Piece& p : sp.pieces) {
-        const auto it = pages.find(p.page);
-        if (it == pages.end() || it->second.size() < 256 * 256 * 4)
+        const std::vector<uint8_t>* pg = page(p.page);
+        if (!pg || pg->size() < 256 * 256 * 4)
             continue;
-        const std::vector<uint8_t>& px = it->second;
+        const std::vector<uint8_t>& px = *pg;
         const std::vector<uint8_t>* mask = nullptr;   // rainbow2: the page's blood texels (setBloodTexelTint)
         if (bloodTexOn_ && !brown_)
             if (const auto bm = bloodMask_.find(p.page); bm != bloodMask_.end()) mask = &bm->second;
@@ -440,7 +450,7 @@ void PcSprites::setBloodTexelTint(const float* rgb)
     if (!rgb)
         return;
     for (int k = 0; k < 3; ++k) bloodTex_[k] = rgb[k];
-    if (bloodMaskTried_)
+    if (bloodMaskTried_ || kLazy)   // (vita: no blood texel masks)
         return;
     bloodMaskTried_ = true;
     std::vector<uint16_t> list;
@@ -466,6 +476,52 @@ void PcSprites::setBloodTexelTint(const float* rgb)
     std::fprintf(stderr, "PC sprites: %zu blood texels for Rainbow Blood\n", n);
 }
 
+std::mutex& PcSprites::lazyLock()
+{
+    static std::mutex m;
+    return m;
+}
+
+const std::vector<uint8_t>* PcSprites::page(int number) const
+{
+    if (!kLazy) {
+        const std::map<int, std::vector<uint8_t>>& pages = brown_ ? brownPages_ : pages_;
+        const auto it = pages.find(number);
+        return it == pages.end() ? nullptr : &it->second;
+    }
+    std::lock_guard<std::mutex> g(lazyLock());
+    if (auto it = lazyPages_.find(number); it != lazyPages_.end()) {
+        lazyOrder_.remove(number);
+        lazyOrder_.push_front(number);
+        return &it->second;
+    }
+    const auto b = lazyBody_.find(number);
+    if (b == lazyBody_.end() || b->second->size() < 256 * 256 * 2)
+        return nullptr;
+    while (lazyOrder_.size() >= kLazyKeep) {   // (the pointers handed out before stay valid for the draw they were for)
+        lazyPages_.erase(lazyOrder_.back());
+        lazyOrder_.pop_back();
+    }
+    std::vector<uint8_t>& px = lazyPages_[number];
+    px.assign(256 * 256 * 4, 0);
+    const std::vector<uint8_t>& body = *b->second;
+    for (int i = 0; i < 256 * 256; ++i) {   // (as load()'s convert)
+        const uint16_t c = uint16_t(body[size_t(i) * 2] | body[size_t(i) * 2 + 1] << 8);
+        if (!(c & 0x8000) || (c & 0x7FFF) == 0x7C1F)
+            continue;
+        if (!tbl_.empty()) {
+            const uint8_t* e = pal_.data() + size_t(tbl_[c]) * 4;
+            px[size_t(i) * 4 + 0] = e[0], px[size_t(i) * 4 + 1] = e[1], px[size_t(i) * 4 + 2] = e[2];
+        } else {
+            auto x5 = [](int v) { return uint8_t((v << 3) | (v >> 2)); };
+            px[size_t(i) * 4 + 0] = x5(c >> 10 & 31), px[size_t(i) * 4 + 1] = x5(c >> 5 & 31), px[size_t(i) * 4 + 2] = x5(c & 31);
+        }
+        px[size_t(i) * 4 + 3] = 255;
+    }
+    lazyOrder_.push_front(number);
+    return &px;
+}
+
 bool PcSprites::drawable(int id) const
 {
     if (custom_.count(id))
@@ -473,7 +529,7 @@ bool PcSprites::drawable(int id) const
     if (id <= 0 || size_t(id) >= sprites_.size() || sprites_[size_t(id)].pieces.empty())
         return false;
     for (const Piece& p : sprites_[size_t(id)].pieces)
-        if (!pages_.count(p.page))
+        if (!hasPage(p.page))
             return false;
     return true;
 }
@@ -496,11 +552,10 @@ std::vector<uint8_t> PcSprites::image(int id) const
     if (w <= 0 || h <= 0)
         return {};
     std::vector<uint8_t> out(size_t(w) * h * 4, 0);
-    const std::map<int, std::vector<uint8_t>>& pages = brown_ ? brownPages_ : pages_;
     const Sprite& sp = sprites_[size_t(id)];
     for (const Piece& p : sp.pieces) {
-        const auto it = pages.find(p.page);
-        if (it == pages.end() || it->second.size() < 256 * 256 * 4)
+        const std::vector<uint8_t>* pg = page(p.page);
+        if (!pg || pg->size() < 256 * 256 * 4)
             continue;
         for (int j = 0; j < p.y1 - p.y0; ++j) {
             const int y = p.y0 + j, v = p.v + j;
@@ -510,7 +565,7 @@ std::vector<uint8_t> PcSprites::image(int id) const
                 const int x = p.x0 + i, u = p.u + i;
                 if (x < 0 || x >= w || u > 255)
                     continue;
-                const uint8_t* s = &it->second[size_t(v * 256 + u) * 4];
+                const uint8_t* s = &(*pg)[size_t(v * 256 + u) * 4];
                 if (!s[3])
                     continue;
                 uint8_t* d = &out[(size_t(y) * w + size_t(x)) * 4];
