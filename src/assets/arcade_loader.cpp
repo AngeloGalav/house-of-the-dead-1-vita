@@ -641,6 +641,12 @@ std::unique_ptr<StageData> ArcadeSource::loadStage(int stage, std::string& err)
                 sky.variant = set;
                 out->skies.push_back(sky);
             }
+#ifdef __vita__
+    // vita: the polygon (32 MB) and texture (16 MB) ROM regions are read again for the next stage (loadRegions) rather
+    // than kept between loads: the stage's meshes and texture sets hold what it needs
+    polygons_ = noBytes();
+    textures_ = noBytes();
+#endif
     return out;
 }
 
@@ -805,10 +811,12 @@ void ArcadeSource::buildMeshes(int stage, const std::vector<uint8_t>& poly, size
                     for (int i = 0; i < nv; ++i) v[i].flags = uint16_t(v[i].flags | kInsideRect);
                 const int tri[2][3] = {{0, 1, 2}, {0, 2, 3}};
                 for (int t = 0; t < (quad ? 2 : 1); ++t) {
+#ifndef __vita__   // (vita: no Draw Depth "Arcade Sort": its key polygons, 56 bytes a triangle, not kept)
                     if (sortMode == 0) {
                         key.tri = uint32_t(mesh.vertices.size() / 3);
                         mesh.sortKeys.push_back(key);
                     }
+#endif
                     const uint16_t sb = uint16_t((sortMode << kSortShift) | (quad ? (t == 0 ? kSortQuadFirst : kSortQuadSecond) : 0));
                     for (int k = 0; k < 3; ++k) {
                         mesh.vertices.push_back(v[tri[t][k]]);
@@ -825,6 +833,9 @@ void ArcadeSource::buildMeshes(int stage, const std::vector<uint8_t>& poly, size
             else p0 = pb;
             q += 10;
         }
+#ifdef __vita__
+        mesh.vertices.shrink_to_fit();   // (vita: push_back's doubling left up to half of each mesh unused)
+#endif
         model.meshes.push_back(std::move(mesh));
         }
 }
