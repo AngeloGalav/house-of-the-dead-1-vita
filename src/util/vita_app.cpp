@@ -26,10 +26,11 @@
 #include <vector>
 
 // newlib's heap for the game (its ROM regions, the PC files, the worlds); vitaGL's textures and buffers come from its
-// own memory blocks on top. 160 MB as sh2-vita on the same console: 300 MB (and 330) did not start there at all
-// (C1-2613-2, before main: no log) and left the console unstable until a restart. vita_boot.txt logs what is free.
+// own memory blocks on top. A console (ATTRIBUTE2=12) had 347 MB of user RAM: with 160 MB of heap, 187 MB were free
+// after it (vita_boot.txt logs it), so 240 MB leaves ~107 MB for vitaGL's RAM pool next to its 112 MB of VRAM. (The
+// earlier "300 MB does not start" was the RWE text segment: vita/pad.ld.)
 extern "C" {
-__attribute__((used)) int _newlib_heap_size_user = 160 * 1024 * 1024;
+__attribute__((used)) int _newlib_heap_size_user = 240 * 1024 * 1024;
 }
 
 namespace {
@@ -117,6 +118,9 @@ extern "C" int __wrap_main(int argc, char* argv[])
                  unsigned(fm.size_user >> 20), unsigned(fm.size_cdram >> 20), unsigned(fm.size_phycont >> 20));
     }
     SDL_setenv_unsafe("HOTD_PREF_DIR", (std::string(kData) + "/settings/").c_str(), 1);
+    // no next chapter's world loaded ahead on a worker (main.cpp ViewPrefetch): in the menu it held Chapter 1's world
+    // next to the menu's (out of memory on a console)
+    SDL_setenv_unsafe("HOTD_NO_VIEW_PREFETCH", "1", 1);
 
     // the arguments a desktop shortcut would give: the game's own data, the player's files when they are there
     static std::vector<std::string> args;

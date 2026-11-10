@@ -45,7 +45,7 @@ On the console:
       - the game's `data/` folder, without Chinese, Japanese, Korean, Arabic and Hebrew and with the PlayStation button prompts only.
 - [x] Start-up:
       - clocks at their highest;
-      - a 160 MB newlib heap, as sh2-vita (300 MB did not start: C1-2613-2, the console unstable after);
+      - a 240 MB newlib heap (the console has 347 MB of user RAM; vitaGL takes the rest but 16 MB);
       - the game on a thread with a 4 MB stack;
       - arguments pointing at `ux0:data/hotd-rewrithe`;
       - a fixed 960×544 window.
@@ -70,7 +70,9 @@ On the console:
       - the PC sprite pages are decoded on first use, with an LRU cache (it was ~290 MB);
       - the arcade ROM regions are shared between the parts that read them (`readShared`);
       - no live menu background and no runtime for the settings pictures;
-      - the PC Mode extras' portraits are not made on the console (~100 MB of textures).
+      - the PC Mode extras' portraits are not made on the console (~100 MB of textures);
+      - no next chapter's world loaded ahead (HOTD_NO_VIEW_PREFETCH);
+      - the Remake menu's layers at the screen's 544 lines (they were 1692 x 960, composed by the CPU).
 
 ## To do (in order)
 
