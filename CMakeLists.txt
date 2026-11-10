@@ -571,7 +571,17 @@ if(VITA)
     list(TRANSFORM HOTD_VITA_WRAPS PREPEND "-Wl,--wrap=")
     set_target_properties(hotd PROPERTIES LINK_DEPENDS ${CMAKE_SOURCE_DIR}/vita/pad.ld)
     target_link_options(hotd PRIVATE -Wl,-q -Wl,--gc-sections -Wl,-T,${CMAKE_SOURCE_DIR}/vita/pad.ld ${HOTD_VITA_WRAPS})
-    target_link_libraries(hotd PRIVATE vitaGL vitashark SceShaccCgExt mathneon taihen_stub SceShaccCg_stub
+    option(HOTD_VITA_GLDEBUG "vitaGL with its checks, every GL error logged (vita/build.sh gldebug)" OFF)
+    if(HOTD_VITA_GLDEBUG)
+        set(HOTD_VITAGL vitaGL_debug)
+        target_compile_definitions(hotd PRIVATE HOTD_VITA_GLDEBUG)
+        target_sources(hotd PRIVATE src/render/vita_mspace_debug.cpp)
+        target_link_options(hotd PRIVATE -Wl,--wrap=sceClibMspaceMalloc -Wl,--wrap=sceClibMspaceMemalign
+            -Wl,--wrap=sceClibMspaceCalloc -Wl,--wrap=sceClibMspaceRealloc -Wl,--wrap=sceClibMspaceFree)
+    else()
+        set(HOTD_VITAGL vitaGL)
+    endif()
+    target_link_libraries(hotd PRIVATE ${HOTD_VITAGL} vitashark SceShaccCgExt mathneon taihen_stub SceShaccCg_stub
         SceKernelDmacMgr_stub SceGxm_stub SceDisplay_stub SceCtrl_stub SceTouch_stub SceAudio_stub SceAudioIn_stub
         SceAppMgr_stub SceAppUtil_stub SceCommonDialog_stub SceSysmodule_stub ScePower_stub SceIme_stub SceRtc_stub
         SceHid_stub SceMotion_stub SceCamera_stub SceNet_stub SceNetCtl_stub SceLibKernel_stub SceKernelThreadMgr_stub

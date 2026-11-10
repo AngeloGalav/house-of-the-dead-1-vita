@@ -23,3 +23,4 @@ __pycache__/
 *.cue
 /private/
 /.vita_ip
+/build-vita-gldebug/

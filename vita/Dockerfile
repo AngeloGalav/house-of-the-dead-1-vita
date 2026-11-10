@@ -6,7 +6,8 @@
 FROM vitasdk/vitasdk@sha256:acd15285e1ae473e925c6f83fa41e2de45eb8b9e8ba89be7df03e194c35c11d3
 
 # vitaGL: the commit sh2-vita measured on a console. NO_DEBUG (no per-call error checks), NO_SPLASHSCREEN (no boot
-# splash); the README's "may crash" speed hacks left out.
+# splash); the README's "may crash" speed hacks left out. libvitaGL_debug.a: the same with its checks and every GL
+# error logged through sceClibPrintf (vita/build.sh gldebug).
 ARG VITAGL_COMMIT=c2b3b8ab9cf7a3b2a12671fffc09dcb7cd68c56c
 ARG VITAGL_FLAGS="NO_DEBUG=1 NO_SPLASHSCREEN=1"
 ARG MUSASHI_COMMIT=313ebf1bd9f4d0d93341eb5ce21fd8a119e9dbdd
@@ -26,6 +27,9 @@ RUN git clone -q https://github.com/Rinnegatamante/vitaGL.git /tmp/vitagl \
     && cp /tmp/vitagl/libvitaGL.a "$VITASDK/arm-vita-eabi/lib/" \
     && cp /tmp/vitagl/source/vitaGL.h "$VITASDK/arm-vita-eabi/include/" \
     && echo "$VITAGL_COMMIT $VITAGL_FLAGS" > "$VITASDK/arm-vita-eabi/lib/vitaGL.stamp" \
+    && make -C /tmp/vitagl clean >/dev/null \
+    && make -C /tmp/vitagl -j"$(nproc)" NO_SPLASHSCREEN=1 LOG_ERRORS=1 \
+    && cp /tmp/vitagl/libvitaGL.a "$VITASDK/arm-vita-eabi/lib/libvitaGL_debug.a" \
     && rm -rf /tmp/vitagl
 
 # the arcade sound board (Musashi without its FPU / MMU files: the repo's stand-ins replace them; MAME's SCSP), OGG

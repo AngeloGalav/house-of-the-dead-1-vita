@@ -5,6 +5,8 @@
 #   vita/build.sh clean       wipe build-vita/ first
 #   vita/build.sh shell       a shell in the build container (the repository at /work)
 #   vita/build.sh shadertest  the Cg test homebrew: build-vita-shadertest/shadertest.vpk
+#   vita/build.sh gldebug     the game on vitaGL with its checks (every GL error logged: Vita3K's log, or a console
+#                             plugin that shows sceClibPrintf): build-vita-gldebug/hotd-rewrithe.vpk
 #
 # Needs Docker (or podman: HOTD_DOCKER=podman). The image (vita/Dockerfile) is built once and tagged by the hash of
 # the Dockerfile, so an edit to it makes a new one. Outputs belong to you (the container runs with your uid).
@@ -32,16 +34,18 @@ case "${1:-}" in
         exit ;;
     clean) rm -rf build-vita; shift ;;
 esac
+BUILD=build-vita EXTRA=
+if [ "${1:-}" = gldebug ]; then BUILD=build-vita-gldebug EXTRA=-DHOTD_VITA_GLDEBUG=ON; shift; fi
 
 run bash -c "
 set -e
-if [ ! -f build-vita/CMakeCache.txt ]; then
-    cmake -S . -B build-vita -G Ninja \
+if [ ! -f $BUILD/CMakeCache.txt ]; then
+    cmake -S . -B $BUILD -G Ninja $EXTRA \
         -DCMAKE_TOOLCHAIN_FILE=\$VITASDK/share/vita.toolchain.cmake -DCMAKE_BUILD_TYPE=Release \
         -DHOTD_EXPERIMENTAL_MODES=OFF -DHOTD_TOTD_MODE=ON -DHOTD_SURVIVAL_MODE=ON \
         -DHOTD_STB_DIR=\$HOTD_DEPS/stb -DHOTD_DR_LIBS_DIR=\$HOTD_DEPS/dr_libs \
         -DHOTD_ARCADE_SOUND=ON -DHOTD_MUSASHI_DIR=\$HOTD_DEPS/musashi -DHOTD_SCSP_DIR=\$HOTD_DEPS/mame_scsp \
         -DHOTD_M68KOPS_DIR=\$HOTD_DEPS/m68kgen
 fi
-cmake --build build-vita --parallel $JOBS $*
+cmake --build $BUILD --parallel $JOBS $*
 "
