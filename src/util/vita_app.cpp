@@ -126,6 +126,9 @@ extern "C" int __wrap_main(int argc, char* argv[])
     // no second stage's world for the attract (GameView::ensureExtra / prefetchExtra: Chapter 4's beside Chapter 1's ran
     // out of memory on a console); those scenes are drawn without it
     SDL_setenv_unsafe("HOTD_NO_EXTRA_STAGE", "1", 1);
+    // no live attract behind the menu (main.cpp liveFrame: a second view and world, also run unseen for the backdrop's
+    // stills): opening the menu from the attract ran out of memory on a console
+    SDL_setenv_unsafe("HOTD_NO_LIVE_ATTRACT", "1", 1);
     // the arcade texture filter (Model 2's bilinear and mip levels, 8 texel reads a pixel in the Cg world shader): off
     // on the console, the GPU took 450 ms a frame on the attract with it; ux0:data/hotd-rewrithe/filter.txt turns it on
     if (exists(std::string(kData) + "/filter.txt")) SDL_setenv_unsafe("HOTD_VITA_FILTER", "1", 1);
