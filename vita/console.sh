@@ -10,6 +10,9 @@
 #   vita/console.sh ls [path]       list a folder (default ux0:/data/hotd-rewrithe/)
 #   vita/console.sh get <path> [dir]  download one file, e.g. ux0:/data/psp2core-....psp2dmp
 #   vita/console.sh run | stop      start or close the game (vitacompanion only)
+#   vita/console.sh flag <name>     make an empty switch file in ux0:data/hotd-rewrithe/ (e.g. wfs_flat.txt)
+#   vita/console.sh unflag <name>   delete it
+#   vita/console.sh flags           list the .txt files there
 #
 # The FTP server is VitaShell's (SELECT, with START > Main settings > SELECT button set to FTP; stay in it) or the
 # vitacompanion plugin's (always on). Both use port 1337 (VITA_FTP_PORT).
@@ -22,9 +25,9 @@ IP_FILE=$ROOT/.vita_ip
 PORT=${VITA_FTP_PORT:-1337}
 LOGS="vita_boot.txt stderr.txt stdout.txt settings/hotd.log settings/hotd.prev.log settings/launcher.ini"
 
-usage() { sed -n '2,16p' "$0" | sed 's/^# \{0,1\}//'; exit 2; }
+usage() { sed -n '2,19p' "$0" | sed 's/^# \{0,1\}//'; exit 2; }
 [ $# -ge 1 ] || usage
-case "$1" in ip|install|vpk|data|pull|ls|get|run|stop) ;; *) usage ;; esac
+case "$1" in ip|install|vpk|data|pull|ls|get|run|stop|flag|unflag|flags) ;; *) usage ;; esac
 
 if [ "$1" = ip ]; then
     [ -n "${2:-}" ] || { echo "usage: $0 ip <address>" >&2; exit 2; }
@@ -116,6 +119,22 @@ get)
     OUT=${3:-.}; mkdir -p "$OUT"
     ftp -f "$URL/$2" -o "$OUT/$(basename "$2")"
     echo "got $OUT/$(basename "$2")"
+    ;;
+flag)
+    [ -n "${2:-}" ] || { echo "usage: $0 flag <name>" >&2; exit 2; }
+    need_ftp
+    ftp -T /dev/null "$URL/$PACK/$2"
+    echo "$PACK/$2 made"
+    ;;
+unflag)
+    [ -n "${2:-}" ] || { echo "usage: $0 unflag <name>" >&2; exit 2; }
+    need_ftp
+    ftp "$URL/" -Q "DELE $PACK/$2" -o /dev/null
+    echo "$PACK/$2 deleted"
+    ;;
+flags)
+    need_ftp
+    curl -sS --connect-timeout 5 "$URL/$PACK/" | grep -E '\.txt$' | grep -vE 'vita_boot|stderr|stdout' || echo "no switch files"
     ;;
 run) send "launch $TITLE" || { echo "no vitacompanion at $IP: start the game on the console" >&2; exit 1; } ;;
 stop) send destroy || { echo "no vitacompanion at $IP: close the game on the console" >&2; exit 1; } ;;
