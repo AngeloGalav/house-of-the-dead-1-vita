@@ -16,6 +16,7 @@
 #include <SDL3/SDL.h>
 #include <psp2/gxm.h>
 #include <psp2/kernel/clib.h>
+#include <psp2/kernel/processmgr.h>
 #include <psp2/display.h>
 #include <psp2/io/stat.h>
 #include <vitaGL.h>
@@ -596,11 +597,18 @@ void noteUpload(const char* what, GLint internal, GLenum format, GLenum type)
 
 // a texture of 1 MB or more: its size and vitaGL's free memory after (hotd.log; vitaGL's pools are what is left of
 // the RAM after newlib's heap, plus the VRAM)
+// vita perf: once a second in hotd.log (the swap): frames, the frame's time and the part waiting in the swap, draws,
+// vertices and texture bytes uploaded
+uint64_t gUploadBytes = 0, gVerts = 0;
+unsigned gDraws = 0;
+
 void bigTexture(const char* what, GLsizei w, GLsizei h, GLint internal)
 {
     const int bpp = internal == GL_RGBA ? 4 : internal == GL_LUMINANCE_ALPHA ? 2 : internal == GL_RGB ? 3 : 1;
     const size_t bytes = size_t(w) * size_t(h) * size_t(bpp);
-    if (bytes < (1u << 20)) return;
+    gUploadBytes += bytes;
+    static int told = 0;
+    if (bytes < (1u << 20) || ++told > 40) return;   // (the first ones: the menu's layers come back every frame)
     SDL_Log("vita: %s %d x %d (%u KB); vitaGL free: %u KB (RAM %u KB, VRAM %u KB)", what, int(w), int(h),
             unsigned(bytes >> 10), unsigned(vglMemFree(VGL_MEM_ALL) >> 10), unsigned(vglMemFree(VGL_MEM_RAM) >> 10),
             unsigned(vglMemFree(VGL_MEM_VRAM) >> 10));
@@ -622,6 +630,7 @@ void vTexSubImage2D(GLenum target, GLint level, GLint x, GLint y, GLsizei w, GLs
                                 const void* data)
 {
     DBGCHECK("vTexSubImage2D");
+    gUploadBytes += uint64_t(w) * uint64_t(h) * 4;
     std::vector<uint8_t> conv;
     GLint internal = 0;
     convertUpload(internal, format, type, w, h, data, conv);
@@ -658,6 +667,7 @@ void vTexSubImage3D(GLenum target, GLint level, GLint x, GLint y, GLint z, GLsiz
                                 GLenum format, GLenum type, const void* data)
 {
     DBGCHECK("vTexSubImage3D");
+    gUploadBytes += uint64_t(w) * uint64_t(h) * uint64_t(d) * 4;
     if (target != kTexture2DArray || level != 0 || !data) return;
     auto it = gAtlases.find(boundTex());
     if (it == gAtlases.end()) return;
@@ -739,6 +749,7 @@ void beforeDraw(GLint first, GLsizei count)
 void vDrawArrays(GLenum mode, GLint first, GLsizei count)
 {
     DBGCHECK("vDrawArrays");
+    ++gDraws, gVerts += uint64_t(count);
     beforeDraw(first, count);
     DBGCHECK("vDrawArrays: its uniforms set");
     glDrawArrays(mode, first, count);
@@ -835,8 +846,21 @@ bool __wrap_SDL_GL_SetSwapInterval(int interval)
 bool __wrap_SDL_GL_SwapWindow(SDL_Window*)
 {
     DBGCHECK("before the swap");
+    const uint64_t t0 = sceKernelGetProcessTimeWide();
     vglSwapBuffers(GL_FALSE);
+    const uint64_t t1 = sceKernelGetProcessTimeWide();
     DBGCHECK("after the swap");
+    static uint64_t since = t1, swapUs = 0, draws = 0, verts = 0, bytes = 0;
+    static unsigned frames = 0;
+    swapUs += t1 - t0, draws += gDraws, verts += gVerts, bytes += gUploadBytes, ++frames;
+    gDraws = 0, gVerts = 0, gUploadBytes = 0;
+    if (t1 - since >= 1000000) {
+        const double s = double(t1 - since) / 1e6, f = double(frames);
+        SDL_Log("vita perf: %.1f fps, a frame %.1f ms (%.1f of it in the swap: the GPU), %.0f draws, %.0fK vertices, %.0f KB "
+                "uploaded a frame", f / s, s * 1000.0 / f, double(swapUs) / 1000.0 / f, double(draws) / f,
+                double(verts) / f / 1000.0, double(bytes) / f / 1024.0);
+        since = t1, swapUs = draws = verts = bytes = 0, frames = 0;
+    }
     return true;
 }
 SDL_FunctionPointer __wrap_SDL_GL_GetProcAddress(const char* name)
