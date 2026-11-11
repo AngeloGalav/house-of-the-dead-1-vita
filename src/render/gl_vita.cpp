@@ -12,6 +12,7 @@
 //                glVertexAttribIPointer as unnormalised glVertexAttribPointer
 // Every program the game makes goes through here, so a missing Cg says so in the log (and draws nothing).
 #include "render/vita_shaders.h"
+#include "util/vita_perf.h"
 
 #include <SDL3/SDL.h>
 #include <psp2/gxm.h>
@@ -602,12 +603,22 @@ void noteUpload(const char* what, GLint internal, GLenum format, GLenum type)
 // vertices and texture bytes uploaded
 uint64_t gUploadBytes = 0, gVerts = 0;
 unsigned gDraws = 0;
+// the second's largest upload, to name it in the perf line
+struct BigUp { const char* what = ""; int w = 0, h = 0; uint64_t bytes = 0; unsigned n = 0; };
+BigUp gBigUp;
+void noteBigUp(const char* what, int w, int h, uint64_t bytes)
+{
+    if (bytes > gBigUp.bytes) gBigUp = BigUp{what, w, h, bytes, 0};
+    if (bytes == gBigUp.bytes) ++gBigUp.n;
+}
+uint64_t gSlotUs[hotd::vitaperf::kSlots] = {};
 
 void bigTexture(const char* what, GLsizei w, GLsizei h, GLint internal)
 {
     const int bpp = internal == GL_RGBA ? 4 : internal == GL_LUMINANCE_ALPHA ? 2 : internal == GL_RGB ? 3 : 1;
     const size_t bytes = size_t(w) * size_t(h) * size_t(bpp);
     gUploadBytes += bytes;
+    noteBigUp(what, int(w), int(h), bytes);
     static int told = 0;
     if (bytes < (1u << 20) || ++told > 40) return;   // (the first ones: the menu's layers come back every frame)
     SDL_Log("vita: %s %d x %d (%u KB); vitaGL free: %u KB (RAM %u KB, VRAM %u KB)", what, int(w), int(h),
@@ -632,6 +643,7 @@ void vTexSubImage2D(GLenum target, GLint level, GLint x, GLint y, GLsizei w, GLs
 {
     DBGCHECK("vTexSubImage2D");
     gUploadBytes += uint64_t(w) * uint64_t(h) * 4;
+    noteBigUp("TexSubImage2D", int(w), int(h), uint64_t(w) * uint64_t(h) * 4);
     std::vector<uint8_t> conv;
     GLint internal = 0;
     convertUpload(internal, format, type, w, h, data, conv);
@@ -812,6 +824,9 @@ void initVitaGL()
 
 } // namespace
 
+uint64_t hotd::vitaperf::nowUs() { return sceKernelGetProcessTimeWide(); }
+void hotd::vitaperf::add(Slot k, uint64_t us) { gSlotUs[k] += us; }
+
 // ---- SDL's OpenGL calls, linked here (-Wl,--wrap) -----------------------------------------------------------------
 
 extern "C" {
@@ -860,6 +875,13 @@ bool __wrap_SDL_GL_SwapWindow(SDL_Window*)
         SDL_Log("vita perf: %.1f fps, a frame %.1f ms (%.1f of it in the swap: the GPU), %.0f draws, %.0fK vertices, %.0f KB "
                 "uploaded a frame", f / s, s * 1000.0 / f, double(swapUs) / 1000.0 / f, double(draws) / f,
                 double(verts) / f / 1000.0, double(bytes) / f / 1024.0);
+        auto ms = [&](hotd::vitaperf::Slot k) { return double(gSlotUs[k]) / 1000.0 / f; };
+        using namespace hotd::vitaperf;
+        SDL_Log("vita perf:   CPU a frame: logic %.1f ms, sound %.1f, view %.1f (its GL draw %.1f), HUD under %.1f, HUD %.1f, "
+                "menu %.1f; the largest upload %s %d x %d (%u KB, %u times)", ms(Logic), ms(Sound), ms(View), ms(Gl3d),
+                ms(HudUnder), ms(Hud), ms(Menu), gBigUp.what, gBigUp.w, gBigUp.h, unsigned(gBigUp.bytes >> 10), gBigUp.n);
+        for (uint64_t& u : gSlotUs) u = 0;
+        gBigUp = BigUp{};
         since = t1, swapUs = draws = verts = bytes = 0, frames = 0;
     }
     return true;

@@ -1,4 +1,5 @@
 #include "render/renderer.h"
+#include "util/vita_perf.h"
 
 #include "assets/mods.h"
 #include "render/gamma.h"
@@ -1568,6 +1569,7 @@ void Renderer::release(const StageData& stage)
 
 void Renderer::draw(const std::vector<DrawItem>& items, const Camera& cam, int width, int height, const RenderOptions& opt)
 {
+    VITA_PERF_SCOPE(Gl3d);
     gl::Viewport(0, 0, width, height);
     gl::ClearColor(opt.clear[0], opt.clear[1], opt.clear[2], 1.0f);
     gl::Clear(opt.clearColor ? gl::COLOR_BUFFER_BIT | gl::DEPTH_BUFFER_BIT : gl::DEPTH_BUFFER_BIT);

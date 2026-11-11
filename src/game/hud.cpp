@@ -1,5 +1,6 @@
 // The HUD (hud.h).
 #include "game/hud.h"
+#include "util/vita_perf.h"
 
 #include "assets/pc_loader.h"
 #include "assets/sprites_arcade.h"
@@ -780,6 +781,7 @@ bool Hud::composeEs(const Runtime& rt, const uint8_t* tiles, bool high, unsigned
 
 bool Hud::drawUnder(const Runtime& rt, int ww, int wh, const float clear[3])
 {
+    VITA_PERF_SCOPE(HudUnder);
     port::Mem& mem = rt.mem;
     // pcsparks (2026-10-16): the PC's game-over route map (mode 5 sub-modes 2 / 3): the walker (game_over_walker_task,
     // THOTD.EXE 0x4B1448 -> body_draw) shows over the map's opaque picture (real PC pcpolish2\gameover t03351-t03465:
@@ -2941,6 +2943,7 @@ int Hud::endingCard(const Runtime& rt, int W, int H) const
 
 void Hud::draw(const Runtime& rt, int ww, int wh, const float aim[4][2], bool showDebug, const std::vector<std::string>& debug)
 {
+    VITA_PERF_SCOPE(Hud);
     const int scale = wh >= 720 && ww >= 1280 ? 3 : 2;
     // ch2video: widescreen: while the chapter card shows (kind177_chapter_card: evt_clrgfst_flags bit 0x20) the window
     // outside the 4:3 screen stays black, as in 4:3. The card covers the 496 x 384 screen only; Chapter 2's world is
@@ -3316,6 +3319,7 @@ void texParams(bool mip)
 
 void Hud::drawRemake(const Frontend::RemakeLayers& L, int ww, int wh)
 {
+    VITA_PERF_SCOPE(Menu);
     // menublocks (user 2026-11-04: the main menu's live background under big flat dark-red squares on the layers' 32 px
     // tiles, the hand a dark box, the layers faded out (the idle), right after the settings pictures were made in the
     // background; not reproduced here): the layers drawn opaque, as by another program. Our GL objects checked each

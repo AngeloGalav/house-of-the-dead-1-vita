@@ -2,6 +2,7 @@
 // (runtime.h). The task loop (0x14CE0 .. 0x15150) read from the disassembly; UNVERIFIED (teaser): no capture proof yet
 // (they are exercised by every frame the runtime plays). The heap and the task creation: the port's (tasks.cpp).
 #include "game/runtime.h"
+#include "util/vita_perf.h"
 #include "game/diff_replay.h"
 #include "game/cosmods.h"
 
@@ -771,6 +772,7 @@ void Runtime::geo_matrix_position(uint32_t model, uint32_t out)
 // one frame: mode 4 (the game: mode4_game, game_frame: the port's) or 5 (game over)
 void Runtime::frame()
 {
+    VITA_PERF_SCOPE(Logic);
     frame_one();
     // Boss Mode's walk-up (THOTD.EXE pc_main_loop 0x419168: `while (pc_boss_next) frame_tick();` before the frame it
     // draws): the frames up to the boss's entrance (0x412BC4 clears it) run at once, undrawn and silent

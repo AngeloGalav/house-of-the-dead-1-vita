@@ -1,6 +1,7 @@
 // Sound and music from the PC port's files (audio.h). UNVERIFIED (teaser): the cue table is read as the PC's
 // sound_cue (0x412000) reads it; the mixing (voice count, volume curve, no panning) is our own.
 #include "game/audio.h"
+#include "util/vita_perf.h"
 
 #include "assets/archive.h"
 #include "assets/pc_files.h"
@@ -374,6 +375,7 @@ bool Audio::openWav(const std::string& path, std::string& err)
 
 void Audio::renderFrame()
 {
+    VITA_PERF_SCOPE(Sound);
     if (!wav_)
         return;
     // one game frame of output: 1 / tickHz_ s (60 Hz: 735 frames at 44.1 kHz; arcade 57.524 Hz: 766.6)

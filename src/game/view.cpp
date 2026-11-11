@@ -1,4 +1,5 @@
 #include "game/view.h"
+#include "util/vita_perf.h"
 #include "game/gallery.h"
 #include "game/player_colours.h"
 #include "game/cosmods.h"
@@ -817,6 +818,7 @@ void FrameSnapshot::take(const Runtime& rt)
 
 void GameView::draw(const Runtime& rt, int width, int height, const FrameSnapshot* prev, float alpha)
 {
+    VITA_PERF_SCOPE(View);
     if (std::getenv("HOTD_CLEAR_KEY"))   // debugging (endfloor): magenta where nothing is drawn (coverage scans)
         opt.clear[0] = 1.0f, opt.clear[1] = 0.0f, opt.clear[2] = 1.0f;
     updateCamera(rt);
