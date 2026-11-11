@@ -146,6 +146,7 @@ void vCompileShader(GLuint shader)
         vglShaderGxpBinary(1, &shader, bin.data(), GLsizei(bin.size()));
         s.gxp = std::move(bin);
         s.compiled = true;
+        SDL_Log("vita: Cg %s from the cache (%u bytes)", s.cg->name, unsigned(s.gxp.size()));
         return;
     }
     const Uint64 t0 = SDL_GetTicks();

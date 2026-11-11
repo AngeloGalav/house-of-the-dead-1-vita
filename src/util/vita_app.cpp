@@ -129,6 +129,11 @@ extern "C" int __wrap_main(int argc, char* argv[])
     // the arcade texture filter (Model 2's bilinear and mip levels, 8 texel reads a pixel in the Cg world shader): off
     // on the console, the GPU took 450 ms a frame on the attract with it; ux0:data/hotd-rewrithe/filter.txt turns it on
     if (exists(std::string(kData) + "/filter.txt")) SDL_setenv_unsafe("HOTD_VITA_FILTER", "1", 1);
+    // the world's fragment program (render/vita_shaders.cpp): lean by default; wfs_full.txt the whole one, wfs_flat.txt
+    // the polygons' colours alone (to measure)
+    if (exists(std::string(kData) + "/wfs_full.txt")) SDL_setenv_unsafe("HOTD_VITA_WFS", "full", 1);
+    else if (exists(std::string(kData) + "/wfs_flat.txt")) SDL_setenv_unsafe("HOTD_VITA_WFS", "flat", 1);
+    boot("world fragment program: %s", std::getenv("HOTD_VITA_WFS") ? std::getenv("HOTD_VITA_WFS") : "lean");
     boot("arcade texture filter: %s", std::getenv("HOTD_VITA_FILTER") ? "on (filter.txt)" : "off");
 
     // the arguments a desktop shortcut would give: the game's own data, the player's files when they are there
