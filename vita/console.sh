@@ -13,7 +13,7 @@
 #   vita/console.sh flag <name>     make an empty switch file in ux0:data/hotd-rewrithe/ (e.g. wfs_flat.txt)
 #   vita/console.sh unflag <name>   delete it
 #   vita/console.sh flags           list the .txt files there
-#   vita/console.sh shot [n]        download the newest n (default 1) screenshots of ux0:picture/SCREENSHOT/ to
+#   vita/console.sh shot [n]        download the newest n (default 1) screenshots of ux0:picture/ to
 #                                   build-vita/shots/ (PS + START on the console takes one)
 #
 # The FTP server is VitaShell's (SELECT, with START > Main settings > SELECT button set to FTP; stay in it) or the
@@ -141,20 +141,25 @@ flags)
 shot)
     need_ftp
     n=${2:-1}
-    SHOTS=ux0:/picture/SCREENSHOT
+    SHOTS=ux0:/picture
     mkdir -p "$BUILD/shots"
     names() { curl -s --connect-timeout 5 "$URL/${1// /%20}/" | tr -d '\r' |
               awk '{ $1 = $2 = $3 = $4 = $5 = $6 = $7 = $8 = ""; sub(/^ +/, ""); if ($0 != "." && $0 != "..") print }'; }
-    # every picture in the folder and its subfolders (one per game), newest last: the names carry the date and time
-    list=$( { names "$SHOTS" | while IFS= read -r e; do
-                case "$e" in
-                *.jpg|*.png|*.bmp) printf '%s\t%s\n' "$e" "$SHOTS/$e" ;;
-                '') ;;
-                *) names "$SHOTS/$e" | grep -E '\.(jpg|png|bmp)$' | while IFS= read -r g; do
-                       printf '%s\t%s\n' "$g" "$SHOTS/$e/$g"; done ;;
-                esac
-            done; } | sort | tail -n "$n" | cut -f2)
-    [ -n "$list" ] || { echo "no screenshots in $SHOTS" >&2; exit 1; }
+    # the pictures in a folder and in its subfolders, two levels down: "name<TAB>path"
+    walk() {
+        local e
+        names "$1" | while IFS= read -r e; do
+            case "$e" in
+            '') ;;
+            *.jpg|*.JPG|*.png|*.PNG|*.bmp|*.BMP) printf '%s\t%s\n' "$e" "$1/$e" ;;
+            *.*) ;;
+            *) [ "$2" -gt 0 ] && walk "$1/$e" $(($2 - 1)) ;;
+            esac
+        done
+    }
+    # newest last: the names carry the date and time
+    list=$(walk "$SHOTS" 2 | sort | tail -n "$n" | cut -f2)
+    [ -n "$list" ] || { echo "no pictures in $SHOTS" >&2; exit 1; }
     while IFS= read -r f; do
         out="$BUILD/shots/$(basename "$f")"
         ftp -f "$URL/${f// /%20}" -o "$out" && echo "got $out"
