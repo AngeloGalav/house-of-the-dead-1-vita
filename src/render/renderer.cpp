@@ -1520,6 +1520,30 @@ void Renderer::updateModel(const StageData& stage, const Model& model)
     if (g == stages_.end()) return;
     auto r = g->second.models.find(model.key);
     if (r == g->second.models.end() || g->second.replModels.count(model.key)) return;
+#ifdef __vita__
+    // a model moved every frame (the generated skins) in a buffer of its own, sent whole: vitaGL copies a buffer the GPU
+    // still reads before glBufferSubData writes it, and the stage's buffer is tens of MB (~550 ms a skin on a console)
+    if (r->second.empty() || r->second[0].chunk == 0) {
+        uploadModel(stage, model);
+        return;
+    }
+    {
+        std::vector<Vertex> all, tmp;
+        size_t k = 0;
+        for (const Mesh& m : model.meshes) {
+            if (m.vertices.empty()) continue;
+            if (k >= r->second.size() || int(m.vertices.size()) != r->second[k].count) return;
+            const Vertex* v = replPatched(g->second, m, tmp);
+            all.insert(all.end(), v, v + m.vertices.size());
+            ++k;
+        }
+        const int chunk = r->second[0].chunk;
+        if (all.empty() || chunk < 1 || size_t(chunk) > g->second.chunks.size()) return;
+        gl::BindBuffer(gl::ARRAY_BUFFER, g->second.chunks[size_t(chunk) - 1].second);
+        gl::BufferData(gl::ARRAY_BUFFER, gl::GLsizeiptr(all.size() * sizeof(Vertex)), all.data(), gl::DYNAMIC_DRAW);
+        return;
+    }
+#endif
     gl::BindBuffer(gl::ARRAY_BUFFER, g->second.vbo);
     size_t k = 0;
     std::vector<Vertex> tmp;
