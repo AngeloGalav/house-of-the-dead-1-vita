@@ -76,6 +76,10 @@ On the console:
       - main_data mapped in the runtime's memory onto the loaders' shared copy (`Mem::alias`: 48 MB less);
       - arcade texture shades packed two a byte (2 MB a texture set, in RAM and VRAM; the Cg unpacks them);
       - the sound ROMs' "read once" copies freed once the board has its own.
+      - polygons.bin and textures.bin read in 32 KB pages while a stage loads (`PagedRom`), not held whole;
+      - no Arcade Sort key polygons, meshes shrunk to their size;
+      - a chapter's view leaves out other chapters' creatures (all of the game's models were ~99 MB of vertices a
+        chapter, measured on the host with the loader).
 
 ## To do (in order)
 
@@ -86,7 +90,8 @@ On the console:
    - the arcade and PC texture atlases.
 3. Memory, still to cut (`vita_boot.txt` logs every allocation of 4 MB or more with its caller; the module loads
    0x74000 above the ELF's addresses, so subtract that before `addr2line`):
-   - the polygons (32 MB) and textures (16 MB) ROM regions stay loaded for the next chapter's load;
+   - the Gallery still loads every model of a chapter's entries (916 for Chapter 1);
+   - a vertex is 52 bytes, its polygon's attributes repeated in each of its three vertices;
    - the front end reads `main_data` again;
    - Chapter 1's world is preloaded in the background.
 4. Performance:
