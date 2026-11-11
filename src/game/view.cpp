@@ -244,6 +244,43 @@ std::unique_ptr<GameView::Prepared> GameView::prepare(const std::string& regions
         // leaves out the ones without polygons (R4 fix, 2026-10-15: they were never loaded, so never drawn)
         for (uint32_t id = 1; id < 0x2000; ++id)
             ids.push_back(id);
+#ifdef __vita__
+        // vita: the creatures of other chapters left out (every model of the game was ~100 MB of vertices a chapter,
+        // more than the console's memory): a type the Gallery places only in other chapters (GalleryEntry::where) or
+        // never in the story; its parts' models (and their damage steps) unless a type of this chapter uses them too.
+        // Types the Gallery does not list stay
+        {
+            const auto inChapter = [](const char* where, int ch) {   // "Chapter 1", "Chapters 1-3, ...", "Every chapter"
+                const std::string w = where ? where : "";
+                if (w.empty() || w.find("Every") != std::string::npos) return true;
+                if (w.rfind("Never", 0) == 0 || w.rfind("Not in the story", 0) == 0) return false;
+                if (w.find("ending") != std::string::npos && ch == 3) return true;
+                for (size_t i = 0; i < w.size(); ++i) {
+                    if (w[i] < '1' || w[i] > '4') continue;
+                    int a = w[i] - '1', b = a;
+                    if (i + 2 < w.size() && w[i + 1] == '-' && w[i + 2] >= '1' && w[i + 2] <= '4') b = w[i + 2] - '1', i += 2;
+                    if (ch >= a && ch <= b) return true;
+                }
+                return false;
+            };
+            std::set<int> out;
+            for (const GalleryEntry& e : galleryEntries())
+                if (e.type >= 0 && !inChapter(e.where, chapter)) out.insert(e.type);
+            std::set<uint32_t> keep, drop;
+            for (int t = 0; t < p->anim.typeCount(); ++t)
+                for (const SkeletonNode& n : p->anim.skeleton(t).nodes)
+                    if (n.model)
+                        for (uint32_t k = 0; k < 5; ++k) (out.count(t) ? drop : keep).insert(n.model + k);
+            size_t left = 0;
+            ids.erase(std::remove_if(ids.begin(), ids.end(), [&](uint32_t id) {
+                const bool gone = drop.count(id) && !keep.count(id);
+                left += gone;
+                return gone;
+            }), ids.end());
+            SDL_Log("view: Chapter %d: %zu creature types of other chapters, %zu of their models left out", chapter + 1,
+                    out.size(), left);
+        }
+#endif
         p->source->requestModels(chapter, ids);
         if (p->pcSource)
             p->pcSource->requestModels(chapter, ids);
