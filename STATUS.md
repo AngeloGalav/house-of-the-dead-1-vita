@@ -78,8 +78,9 @@ On the console:
       - the sound ROMs' "read once" copies freed once the board has its own.
       - polygons.bin and textures.bin read in 32 KB pages while a stage loads (`PagedRom`), not held whole;
       - no Arcade Sort key polygons, meshes shrunk to their size;
-      - a chapter's view leaves out other chapters' creatures (all of the game's models were ~99 MB of vertices a
-        chapter, measured on the host with the loader).
+      - a chapter's view loads its world and its creatures' parts; every other model is built on its first draw
+        (`GameView::lazyModel`, `Renderer::uploadModel`): all of the game's models were ~99 MB of vertices a chapter,
+        measured on the host with the loader.
 
 ## To do (in order)
 
@@ -95,6 +96,8 @@ On the console:
    - the front end reads `main_data` again;
    - Chapter 1's world is preloaded in the background.
 4. Performance:
+   - the world fragment shader takes 56 s to compile on the console the first time (then it is in the cache): ship
+     the console's compiled programs (`ux0:data/hotd-rewrithe/shaders/`) in the VPK;
    - the world shader reads up to ~12 textures per pixel with the arcade filter;
    - possible cuts: Filter Off by default on the Vita, half precision where it is safe, a lower internal resolution.
 5. Controls:
