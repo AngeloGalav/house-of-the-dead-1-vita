@@ -87,6 +87,9 @@ public:
     std::vector<DrawModel> overlay;
     // display: the model source's model `id` is loaded (arcade: the stage's, PC: the PC files')
     bool hasModel(uint32_t id) const;
+    // vita: an arcade model of the model table not loaded with the stage, built and uploaded on its first draw (all of
+    // them a chapter were ~100 MB of vertices)
+    void lazyModel(uint32_t id);
     // leftovers: the Ragdoll mod's walls (game/ragdoll.h; null: none built: the mod off at the chapter's load)
     const RagdollWalls* ragdollWalls() const { return walls_.objs.empty() ? nullptr : &walls_; }
     Camera cam;
@@ -118,6 +121,7 @@ private:
     std::unique_ptr<ArcadeSource> source_;
     std::unique_ptr<StageData> stage_;
     std::unique_ptr<PcSource> pcSource_;
+    std::set<uint32_t> lazyTried_;           // (vita: lazyModel's keys, built or without polygons)
     std::unique_ptr<StageData> pcStage_;    // the PC source's stage (model source PC), else null
     CreatureAnimations anim_;
     std::vector<DrawItem> world_;           // resolved once

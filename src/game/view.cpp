@@ -242,8 +242,10 @@ std::unique_ptr<GameView::Prepared> GameView::prepare(const std::string& regions
         // every other model the game may draw through geo_draw_model (props, the opening's car and its wheels / tyre
         // frames 0x952 / 0x953 / 0xA49.., the player characters' 0x5E6 ...): all IDs of the model table; the source
         // leaves out the ones without polygons (R4 fix, 2026-10-15: they were never loaded, so never drawn)
+#ifndef __vita__   // (vita: built on their first draw instead, GameView::lazyModel)
         for (uint32_t id = 1; id < 0x2000; ++id)
             ids.push_back(id);
+#endif
 #ifdef __vita__
         // vita: the creatures of other chapters left out (every model of the game was ~100 MB of vertices a chapter,
         // more than the console's memory): a type the Gallery places only in other chapters (GalleryEntry::where) or
@@ -650,6 +652,7 @@ std::unique_ptr<StageData> GameView::loadExtraArcade(int stage, const Runtime& r
     std::vector<uint32_t> ids;
     for (const DrawModel& dm : rt.drawList)
         ids.push_back(dm.model);
+#ifndef __vita__   // (vita: what the game draws now alone; the rest from the chapter's stage, built on first draw)
     for (int t = 0; t < anim_.typeCount(); ++t)
         for (const SkeletonNode& n : anim_.skeleton(t).nodes)
             if (n.model)
@@ -657,6 +660,7 @@ std::unique_ptr<StageData> GameView::loadExtraArcade(int stage, const Runtime& r
                     ids.push_back(n.model + k);
     for (uint32_t id = 1; id < 0x2000; ++id)   // and every other ID, as init (Curien's head 0x1D02 kyubatama_CT19a ...)
         ids.push_back(id);
+#endif
     if (!pcStage_) {
         source_->requestModels(stage, ids);
         source_->requestSkins(stage, extraSkins());
@@ -1229,6 +1233,10 @@ void GameView::draw(const Runtime& rt, int width, int height, const FrameSnapsho
                     SDL_Log("view: actor model %#x (area %d) has no texture set: extra stage %d loaded %d, model there %d",
                             id, aa->second, extraStage_, int(extra_ != nullptr), int(extra_ && extra_->models.count(id)));
             }
+#ifdef __vita__
+        if (from == stage_.get())
+            lazyModel(id);   // (vita: the stage loaded only its world and this chapter's creatures)
+#endif
         auto m = from->models.find(id);
         if (m == from->models.end() || m->second.triangleCount() == 0) {
             if (pcStage_) logPcGap(id, "drawn by the game");
@@ -1970,8 +1978,29 @@ bool GameView::placedItem(int slot, uint32_t id, const float rot[9], const float
     return true;
 }
 
+void GameView::lazyModel(uint32_t id)
+{
+#ifdef __vita__
+    if (!stage_ || !source_ || pcStage_ || stage_->models.count(id) || !lazyTried_.insert(id).second)
+        return;
+    Model m;
+    if (!source_->buildModel(stage_->stage, id, int(stage_->textureSets.size()), m))
+        return;
+    markCoplanarLayers(m);
+    Model& in = stage_->models[id] = std::move(m);
+    renderer.uploadModel(*stage_, in);
+    for (Mesh& me : in.meshes)
+        me.releaseVertices();
+#else
+    (void)id;
+#endif
+}
+
 bool GameView::hasModel(uint32_t id) const
 {
+#ifdef __vita__
+    const_cast<GameView*>(this)->lazyModel(id);
+#endif
     const StageData* from = pcStage_ ? pcStage_.get() : stage_.get();
     if (!from)
         return false;
