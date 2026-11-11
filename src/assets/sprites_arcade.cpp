@@ -119,12 +119,47 @@ void composeInto(const uint8_t* tileRam, const uint8_t* charRam, const uint8_t* 
 }
 } // namespace
 
+#ifdef __vita__
+// vita (docs/vita.md): the last picture of each pass (high or not, no sides) and what it was made from: the HUD composes
+// both every frame (~10 ms each on a console), its memory mostly unchanged since the last
+struct ComposeMemo {
+    bool valid = false, any = false;
+    int black = -1;
+    std::vector<uint8_t> tiles, chars, pal, rgba;
+};
+ComposeMemo gMemo[2];
+constexpr size_t kMemoTiles = 0x10000, kMemoChars = 0x4000 * 32, kMemoPal = 256 * 16 * 2;
+bool memoSame(const ComposeMemo& m, const uint8_t* t, const uint8_t* c, const uint8_t* p)
+{
+    return m.valid && m.black == blackLevel() && !std::memcmp(m.tiles.data(), t, kMemoTiles) &&
+           !std::memcmp(m.pal.data(), p, kMemoPal) && !std::memcmp(m.chars.data(), c, kMemoChars);
+}
+#endif
+
 bool Arcade2D::compose(const uint8_t* tileRam, const uint8_t* charRam, const uint8_t* palette, bool high,
                        std::vector<uint8_t>& rgba, const uint8_t* side, int want)
 {
+#ifdef __vita__
+    ComposeMemo* memo = side ? nullptr : &gMemo[high ? 1 : 0];
+    if (memo && memoSame(*memo, tileRam, charRam, palette)) {
+        rgba = memo->rgba;
+        return memo->any;
+    }
+#endif
     std::vector<uint8_t>* out[1] = {&rgba};
     bool any[1] = {false};
     composeInto(tileRam, charRam, palette, high, side, side ? want : 0, out, any, 1);
+#ifdef __vita__
+    if (memo) {
+        memo->tiles.assign(tileRam, tileRam + kMemoTiles);
+        memo->chars.assign(charRam, charRam + kMemoChars);
+        memo->pal.assign(palette, palette + kMemoPal);
+        memo->rgba = rgba;
+        memo->any = any[0];
+        memo->black = blackLevel();
+        memo->valid = true;
+    }
+#endif
     return any[0];
 }
 
