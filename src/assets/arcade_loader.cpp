@@ -1,4 +1,5 @@
 #include "assets/arcade_loader.h"
+#include "util/vita_perf.h"
 
 #include <algorithm>
 #include <cmath>
@@ -7,6 +8,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <mutex>
+#include <unordered_map>
 #include <fstream>
 #include <set>
 #include <sstream>
@@ -95,7 +97,9 @@ V3 rdv(const RomBytes& b, size_t word)
 
 } // namespace
 
-// a file read in 32 KB pages, 128 of them cached (4 MB), direct-mapped: buildMeshes walks the regions nearly in order
+// a file read in 32 KB pages, 128 of them cached (4 MB), the least recently used one replaced. (It was direct-mapped:
+// a skin's texture points and header 4 MB apart in textures.bin took the same slot, and rebuildSkin read 32 KB from
+// the card for every word: ~1.1 s a frame on a console with a few creatures.)
 class PagedRom {
 public:
     static constexpr size_t kPage = 32 * 1024, kSlots = 128;
@@ -107,6 +111,7 @@ public:
         }
         data_.resize(kPage * kSlots);
         tag_.assign(kSlots, SIZE_MAX);
+        used_.assign(kSlots, 0);
     }
     ~PagedRom()
     {
@@ -135,21 +140,43 @@ public:
 private:
     const uint8_t* slot(size_t page)
     {
-        const size_t s = page % kSlots;
-        uint8_t* p = data_.data() + s * kPage;
-        if (tag_[s] != page) {
+        ++clock_;
+        if (page == lastPage_) {
+            used_[lastSlot_] = clock_;
+            return data_.data() + lastSlot_ * kPage;
+        }
+        auto it = where_.find(page);
+        size_t s;
+        if (it != where_.end()) {
+            s = it->second;
+        } else {
+            s = 0;
+            for (size_t k = 1; k < kSlots; ++k)
+                if (used_[k] < used_[s]) s = k;
+            if (tag_[s] != SIZE_MAX) where_.erase(tag_[s]);
+            uint8_t* p = data_.data() + s * kPage;
             const size_t at = page * kPage, len = std::min(kPage, size_ - at);
             std::memset(p, 0, kPage);
             if (std::fseek(f_, long(at), SEEK_SET) == 0) (void)std::fread(p, 1, len, f_);
             tag_[s] = page;
+            where_[page] = s;
+#ifdef __vita__
+            hotd::vitaperf::count(hotd::vitaperf::RomPages);
+#endif
         }
-        return p;
+        used_[s] = clock_;
+        lastPage_ = page, lastSlot_ = s;
+        return data_.data() + s * kPage;
     }
     std::mutex mutex_;
     std::FILE* f_ = nullptr;
     size_t size_ = 0;
     std::vector<uint8_t> data_;
     std::vector<size_t> tag_;
+    std::vector<uint64_t> used_;
+    std::unordered_map<size_t, size_t> where_;
+    uint64_t clock_ = 0;
+    size_t lastPage_ = SIZE_MAX, lastSlot_ = 0;
 };
 
 size_t RomBytes::size() const { return vec ? vec->size() : paged ? paged->size() : 0; }

@@ -10,6 +10,8 @@ namespace hotd::vitaperf {
 enum Slot { Logic, Sound, View, Gl3d, HudUnder, Hud, Menu, Lap0, Lap1, Lap2, Lap3, Lap4, Lap5, kSlots };
 uint64_t nowUs();
 void add(Slot s, uint64_t us);
+enum Counter { RomPages, SkinRebuilds, kCounters };
+void count(Counter c);
 
 struct Scope {
     Slot s;

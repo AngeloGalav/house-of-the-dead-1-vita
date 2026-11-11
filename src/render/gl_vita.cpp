@@ -28,6 +28,7 @@
 #include <malloc.h>
 #include <cstdio>
 #include <cstdlib>
+#include <atomic>
 #include <cstring>
 #include <map>
 #include <string>
@@ -612,6 +613,7 @@ void noteBigUp(const char* what, int w, int h, uint64_t bytes)
     if (bytes == gBigUp.bytes) ++gBigUp.n;
 }
 uint64_t gSlotUs[hotd::vitaperf::kSlots] = {};
+std::atomic<uint32_t> gCounts[hotd::vitaperf::kCounters];
 
 void bigTexture(const char* what, GLsizei w, GLsizei h, GLint internal)
 {
@@ -826,6 +828,7 @@ void initVitaGL()
 
 uint64_t hotd::vitaperf::nowUs() { return sceKernelGetProcessTimeWide(); }
 void hotd::vitaperf::add(Slot k, uint64_t us) { gSlotUs[k] += us; }
+void hotd::vitaperf::count(Counter c) { ++gCounts[c]; }
 
 // ---- SDL's OpenGL calls, linked here (-Wl,--wrap) -----------------------------------------------------------------
 
@@ -881,7 +884,9 @@ bool __wrap_SDL_GL_SwapWindow(SDL_Window*)
                 "menu %.1f; the largest upload %s %d x %d (%u KB, %u times)", ms(Logic), ms(Sound), ms(View), ms(Gl3d),
                 ms(HudUnder), ms(Hud), ms(Menu), gBigUp.what, gBigUp.w, gBigUp.h, unsigned(gBigUp.bytes >> 10), gBigUp.n);
         SDL_Log("vita perf:   the view's parts: set-up %.1f ms, world %.1f, the game's models %.1f, matching %.1f, skins %.1f, "
-                "the rest %.1f", ms(Lap0), ms(Lap1), ms(Lap2), ms(Lap3), ms(Lap4), ms(Lap5));
+                "the rest %.1f; %.1f skins rebuilt and %.1f ROM pages read from the card a frame", ms(Lap0), ms(Lap1),
+                ms(Lap2), ms(Lap3), ms(Lap4), ms(Lap5), double(gCounts[SkinRebuilds].exchange(0)) / f,
+                double(gCounts[RomPages].exchange(0)) / f);
         for (uint64_t& u : gSlotUs) u = 0;
         gBigUp = BigUp{};
         since = t1, swapUs = draws = verts = bytes = 0, frames = 0;

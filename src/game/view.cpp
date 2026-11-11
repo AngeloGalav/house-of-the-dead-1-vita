@@ -1731,6 +1731,9 @@ void GameView::draw(const Runtime& rt, int width, int height, const FrameSnapsho
                 v[i] = rel.rot[i * 3] * c[0] + rel.rot[i * 3 + 1] * c[1] + rel.rot[i * 3 + 2] * c[2] + rel.pos[i];
             moved.push_back(v);
         }
+#ifdef __vita__
+        hotd::vitaperf::count(hotd::vitaperf::SkinRebuilds);
+#endif
         source_->rebuildSkin(skinStage->stage, sk->second, moved, m->second);
         renderer.updateModel(*skinStage, m->second);
         const M34& w = b;   // world space already
