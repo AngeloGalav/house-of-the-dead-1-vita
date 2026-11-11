@@ -1743,6 +1743,10 @@ void GameView::draw(const Runtime& rt, int width, int height, const FrameSnapsho
     if (std::getenv("HOTD_NO_CULL")) opt.cull = false;   // debugging
     if (std::getenv("HOTD_NO_MIP")) opt.mipmap = false;   // debugging
     if (std::getenv("HOTD_NO_LIGHT")) opt.lighting = false;   // debugging
+#ifdef __vita__
+    static const bool vitaFilter = std::getenv("HOTD_VITA_FILTER") != nullptr;   // (util/vita_app.cpp: filter.txt)
+    opt.filter = vitaFilter;
+#endif
     // debugging: HOTD_LIST_DRAWN_AT=<frame>: every item drawn that frame (source, ID, name, position, fade)
     const char* listAt = std::getenv("HOTD_LIST_DRAWN_AT");
     const bool listNow = listAt && std::strtoull(listAt, nullptr, 10) == rt.frameCount;

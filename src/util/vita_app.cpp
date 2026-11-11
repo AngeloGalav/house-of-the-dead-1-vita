@@ -125,6 +125,10 @@ extern "C" int __wrap_main(int argc, char* argv[])
     // no second stage's world for the attract (GameView::ensureExtra / prefetchExtra: Chapter 4's beside Chapter 1's ran
     // out of memory on a console); those scenes are drawn without it
     SDL_setenv_unsafe("HOTD_NO_EXTRA_STAGE", "1", 1);
+    // the arcade texture filter (Model 2's bilinear and mip levels, 8 texel reads a pixel in the Cg world shader): off
+    // on the console, the GPU took 450 ms a frame on the attract with it; ux0:data/hotd-rewrithe/filter.txt turns it on
+    if (exists(std::string(kData) + "/filter.txt")) SDL_setenv_unsafe("HOTD_VITA_FILTER", "1", 1);
+    boot("arcade texture filter: %s", std::getenv("HOTD_VITA_FILTER") ? "on (filter.txt)" : "off");
 
     // the arguments a desktop shortcut would give: the game's own data, the player's files when they are there
     static std::vector<std::string> args;

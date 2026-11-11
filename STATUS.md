@@ -1,6 +1,6 @@
 # PS Vita port: status
 
-Last updated: 2026-11-10. **Tests run on the console only** (Vita3K is no longer used).
+Last updated: 2026-11-11. **Tests run on the console only** (Vita3K is no longer used).
 
 ## In short
 
@@ -84,7 +84,7 @@ On the console:
 
 ## To do (in order)
 
-1. **Console:** run this build and read its logs.
+1. **Console:** the attract and the main menu run (out-of-memory fixed); next, the frame rate.
 2. Check on screen:
    - which way `gl_FragCoord` (`vglFrag`) goes on the framebuffer and on FBOs;
    - the matrices' order (`mul(v, M)`);
@@ -99,7 +99,10 @@ On the console:
    - the world fragment shader takes 56 s to compile on the console the first time (then it is in the cache): ship
      the console's compiled programs (`ux0:data/hotd-rewrithe/shaders/`) in the VPK;
    - the world shader reads up to ~12 textures per pixel with the arcade filter;
-   - possible cuts: Filter Off by default on the Vita, half precision where it is safe, a lower internal resolution.
+   - measured on the console (`vita perf:` in `hotd.log`): the attract's 3D took 450 ms of GPU a frame (39 draws, 5K
+     vertices), the CPU ~30 ms; the loading screen re-uploads a 1058 x 600 layer every frame (CPU, 430 ms a frame);
+   - the arcade texture filter is now off on the Vita (`filter.txt` in the data folder turns it on): to measure;
+   - next cuts: half precision where it is safe, a lower internal resolution, fewer integer ops in the world shader.
 5. Controls:
    - the Vita pad's mapping (SDL sees a "PSVita Controller");
    - the front touch screen as the gun (touch events → SDL's mouse);
