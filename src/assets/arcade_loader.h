@@ -77,7 +77,12 @@ public:
     // the texset file gave this set its colour rows (a "rows" line, measured in MAME): its translation is the game's already
     bool hasRowSwaps(int stage, int set) const { return stage >= 0 && stage < 4 && rowSwaps_[stage].count(set) > 0; }
 
+    // one model of the model table built after loadStage(stage) (vita: the game view's models built on first draw); false:
+    // none, or no polygons
+    bool buildModel(int stage, uint32_t key, int setCount, Model& model);
+
 private:
+    bool buildModelFrom(int stage, uint32_t key, int setCount, const RomBytes& polys, Model& model) const;
     void buildMeshes(int stage, const RomBytes& poly, size_t addr, uint32_t tpa, uint32_t tha, uint32_t links,
                      Model& model) const;
     RomBytes polygonBytes() const;

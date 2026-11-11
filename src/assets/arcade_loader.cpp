@@ -694,22 +694,7 @@ std::unique_ptr<StageData> ArcadeSource::loadStage(int stage, std::string& err)
     for (uint32_t key : keys) {
         if (out->models.count(key)) continue;
         if (kModelTable + size_t(key) * 16 + 16 > (*mainData_).size()) continue;   // (a generated model's key: kGunOnlyKey)
-        Model& model = out->models[key];
-        model.key = key;
-        if (key < names_.size()) model.name = names_[key];
-        size_t rec = kModelTable + size_t(key) * 16;
-        uint32_t tpa = rd32((*mainData_), rec), tha = rd32((*mainData_), rec + 4), obj = rd32((*mainData_), rec + 8);
-        uint32_t links = rd32((*mainData_), rec + 12);
-        if (!(obj & 0x800000)) continue;
-        size_t addr = obj & 0x7FFFFF;
-        if (addr + 7 > polyWords) continue;
-
-        auto setIt = modelSet_[stage].find(key);
-        model.preferredVariant =
-            setIt != modelSet_[stage].end() && setIt->second < int(out->textureSets.size()) ? setIt->second : 0;
-        if (auto vi = modelValid_[stage].find(key); vi != modelValid_[stage].end()) model.validVariants = vi->second;
-        buildMeshes(stage, polys, addr, tpa, tha, links, model);
-        model.computeBounds();
+        buildModelFrom(stage, key, int(out->textureSets.size()), polys, out->models[key]);
     }
     // generated skins (decompilation.md "World drawing"): template models, the caller moves their corners (rebuildSkin)
     if (auto req = skinRequests_.find(stage); req != skinRequests_.end())
@@ -855,6 +840,34 @@ void ArcadeSource::rebuildSkin(int stage, const Skin& sk, const std::vector<std:
     model.meshes.clear();
     buildMeshes(stage, RomBytes{&words, nullptr}, 0, sk.texPoint, sk.texHeader, uint32_t(sk.polygons), model);
     model.preferredVariant = preferred;
+}
+
+// one model of the model table (its key, name, texture set, meshes); false: no polygons (the model stays empty)
+bool ArcadeSource::buildModelFrom(int stage, uint32_t key, int setCount, const RomBytes& polys, Model& model) const
+{
+    model.key = key;
+    if (key < names_.size()) model.name = names_[key];
+    const size_t rec = kModelTable + size_t(key) * 16;
+    if (rec + 16 > (*mainData_).size()) return false;
+    const uint32_t tpa = rd32((*mainData_), rec), tha = rd32((*mainData_), rec + 4), obj = rd32((*mainData_), rec + 8);
+    const uint32_t links = rd32((*mainData_), rec + 12);
+    if (!(obj & 0x800000)) return false;
+    const size_t addr = obj & 0x7FFFFF;
+    if (addr + 7 > polys.size() / 4) return false;
+    auto setIt = modelSet_[stage].find(key);
+    model.preferredVariant = setIt != modelSet_[stage].end() && setIt->second < setCount ? setIt->second : 0;
+    if (auto vi = modelValid_[stage].find(key); vi != modelValid_[stage].end()) model.validVariants = vi->second;
+    buildMeshes(stage, polys, addr, tpa, tha, links, model);
+    model.computeBounds();
+    return true;
+}
+
+bool ArcadeSource::buildModel(int stage, uint32_t key, int setCount, Model& model)
+{
+    if (stage < 0 || stage >= 4 || palettes_[stage].empty()) return false;
+    std::string err;
+    if (!loadRegions(err)) return false;   // (vita: the polygons' file opened again)
+    return buildModelFrom(stage, key, setCount, polygonBytes(), model) && model.triangleCount() > 0;
 }
 
 void ArcadeSource::buildMeshes(int stage, const RomBytes& poly, size_t addr, uint32_t tpa, uint32_t tha, uint32_t links,
