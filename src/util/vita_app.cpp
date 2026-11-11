@@ -143,6 +143,9 @@ extern "C" int __wrap_main(int argc, char* argv[])
     args.insert(args.end(), {"--root", "app0:", "--fullscreen"});
     if (exists(std::string(kData) + "/hotd.zip")) args.insert(args.end(), {"--arcade", std::string(kData) + "/hotd.zip"});
     if (exists(std::string(kData) + "/pc")) args.insert(args.end(), {"--pc", std::string(kData) + "/pc"});
+    // nosound.txt: no audio device (--mute): no mixing, no arcade sound board (the 68000 and the SCSP run in the
+    // mixer), no music decoding; the sounds are still loaded (to measure what the audio costs)
+    if (exists(std::string(kData) + "/nosound.txt")) args.push_back("--mute");
     static std::vector<char*> argvOut;
     for (std::string& a : args) argvOut.push_back(a.data()), boot("  arg: %s", a.c_str());
     boot("arcade ROMs %s, PC files %s", exists(std::string(kData) + "/hotd.zip") ? "found" : "MISSING",
