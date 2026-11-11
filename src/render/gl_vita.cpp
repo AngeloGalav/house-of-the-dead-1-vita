@@ -880,6 +880,8 @@ bool __wrap_SDL_GL_SwapWindow(SDL_Window*)
         SDL_Log("vita perf:   CPU a frame: logic %.1f ms, sound %.1f, view %.1f (its GL draw %.1f), HUD under %.1f, HUD %.1f, "
                 "menu %.1f; the largest upload %s %d x %d (%u KB, %u times)", ms(Logic), ms(Sound), ms(View), ms(Gl3d),
                 ms(HudUnder), ms(Hud), ms(Menu), gBigUp.what, gBigUp.w, gBigUp.h, unsigned(gBigUp.bytes >> 10), gBigUp.n);
+        SDL_Log("vita perf:   the view's parts: set-up %.1f ms, world %.1f, the game's models %.1f, matching %.1f, skins %.1f, "
+                "the rest %.1f", ms(Lap0), ms(Lap1), ms(Lap2), ms(Lap3), ms(Lap4), ms(Lap5));
         for (uint64_t& u : gSlotUs) u = 0;
         gBigUp = BigUp{};
         since = t1, swapUs = draws = verts = bytes = 0, frames = 0;

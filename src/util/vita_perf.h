@@ -7,7 +7,7 @@
 
 namespace hotd::vitaperf {
 
-enum Slot { Logic, Sound, View, Gl3d, HudUnder, Hud, Menu, kSlots };
+enum Slot { Logic, Sound, View, Gl3d, HudUnder, Hud, Menu, Lap0, Lap1, Lap2, Lap3, Lap4, Lap5, kSlots };
 uint64_t nowUs();
 void add(Slot s, uint64_t us);
 
@@ -21,6 +21,11 @@ struct Scope {
 } // namespace hotd::vitaperf
 
 #define VITA_PERF_SCOPE(slot) const hotd::vitaperf::Scope vitaPerfScope_(hotd::vitaperf::slot)
+// the parts of one function: VITA_PERF_LAPS() at its start, VITA_PERF_LAP(k) at the end of part k (Lap0..Lap5)
+#define VITA_PERF_LAPS() uint64_t vitaPerfLap_ = hotd::vitaperf::nowUs()
+#define VITA_PERF_LAP(k) do { const uint64_t t_ = hotd::vitaperf::nowUs(); hotd::vitaperf::add(hotd::vitaperf::Lap##k, t_ - vitaPerfLap_); vitaPerfLap_ = t_; } while (0)
 #else
 #define VITA_PERF_SCOPE(slot) ((void)0)
+#define VITA_PERF_LAPS() ((void)0)
+#define VITA_PERF_LAP(k) ((void)0)
 #endif

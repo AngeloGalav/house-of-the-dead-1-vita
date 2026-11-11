@@ -819,6 +819,7 @@ void FrameSnapshot::take(const Runtime& rt)
 void GameView::draw(const Runtime& rt, int width, int height, const FrameSnapshot* prev, float alpha)
 {
     VITA_PERF_SCOPE(View);
+    VITA_PERF_LAPS();
     if (std::getenv("HOTD_CLEAR_KEY"))   // debugging (endfloor): magenta where nothing is drawn (coverage scans)
         opt.clear[0] = 1.0f, opt.clear[1] = 0.0f, opt.clear[2] = 1.0f;
     updateCamera(rt);
@@ -992,6 +993,7 @@ void GameView::draw(const Runtime& rt, int width, int height, const FrameSnapsho
             return false;   // outside the wide view
         return !(out(c[0], kHalfW) < -r && out(-c[0], kHalfW) < -r);   // (wholly inside the 4:3 picture: nothing for the strips)
     };
+    VITA_PERF_LAP(0);
     for (const DrawItem& it : pcAlt ? altWorld_ : world_) {
         bool sideOnly = false;
         if (altByTable) {
@@ -1167,6 +1169,7 @@ void GameView::draw(const Runtime& rt, int width, int height, const FrameSnapsho
     for (DrawItem& it : items)
         pickVariant(it);
     placements_.clear();
+    VITA_PERF_LAP(1);
     placements_.reserve(2 * (rt.drawList.size() + overlay.size()) + stage_->skies.size() + rt.skinDraws.size() + 16);
     // the models the game drew: camera space -> world through the view's inverse
     const M34 inv = invRigid(fromCopro(rt.camera));
@@ -1441,6 +1444,7 @@ void GameView::draw(const Runtime& rt, int width, int height, const FrameSnapsho
     // the game's models, then the view's own overlay models (display: the players' gun marks)
     std::vector<const DrawModel*> drawn;
     drawn.reserve(rt.drawList.size() + overlay.size());
+    VITA_PERF_LAP(2);
     for (const DrawModel& dm : rt.drawList)
         drawn.push_back(&dm);
     for (const DrawModel& dm : overlay)
@@ -1644,6 +1648,7 @@ void GameView::draw(const Runtime& rt, int width, int height, const FrameSnapsho
                 SDL_Log("view: frame %llu: moving prop %X (task %X, routine %X) a ragdoll wall, %zu triangles", (unsigned long long)rt.frameCount,
                         dm.model, dm.task, dm.task ? rt.mem.u32(dm.task) : 0u, (walls_.objs.back().tris.size() + walls_.objs.back().floors.size()) / 12);
         }
+    VITA_PERF_LAP(3);
     // the floor pull only for a body that stands (its parts reach 6+ units over the floor), decided per body
     {
         std::map<uint32_t, float> bodyTop;
@@ -1749,6 +1754,7 @@ void GameView::draw(const Runtime& rt, int width, int height, const FrameSnapsho
     static const bool vitaFilter = std::getenv("HOTD_VITA_FILTER") != nullptr;   // (util/vita_app.cpp: filter.txt)
     opt.filter = vitaFilter;
 #endif
+    VITA_PERF_LAP(4);
     // debugging: HOTD_LIST_DRAWN_AT=<frame>: every item drawn that frame (source, ID, name, position, fade)
     const char* listAt = std::getenv("HOTD_LIST_DRAWN_AT");
     const bool listNow = listAt && std::strtoull(listAt, nullptr, 10) == rt.frameCount;
@@ -1936,6 +1942,7 @@ void GameView::draw(const Runtime& rt, int width, int height, const FrameSnapsho
         drawOverride(items);
         return;
     }
+    VITA_PERF_LAP(5);
     renderer.draw(items, camOverride ? *camOverride : cam, width, height, opt);
 }
 
