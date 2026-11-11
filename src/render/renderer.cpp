@@ -1198,6 +1198,52 @@ void Renderer::makeSpareTextures()
     gl::BindTexture(gl::TEXTURE_2D, 0);
 }
 
+void Renderer::vertexLayout()
+{
+    const gl::GLsizei st = sizeof(Vertex);
+    auto off = [](size_t o) { return reinterpret_cast<const void*>(o); };
+    gl::VertexAttribPointer(0, 3, gl::FLOAT, gl::FALSE_, st, off(offsetof(Vertex, pos)));
+    gl::VertexAttribPointer(1, 2, gl::FLOAT, gl::FALSE_, st, off(offsetof(Vertex, uv)));
+    gl::VertexAttribPointer(2, 3, gl::FLOAT, gl::FALSE_, st, off(offsetof(Vertex, normal)));
+    gl::VertexAttribIPointer(3, 4, gl::UNSIGNED_SHORT, st, off(offsetof(Vertex, rect)));
+    gl::VertexAttribIPointer(4, 2, gl::UNSIGNED_SHORT, st, off(offsetof(Vertex, flags)));
+    gl::VertexAttribIPointer(5, 4, gl::UNSIGNED_BYTE, st, off(offsetof(Vertex, color)));
+    gl::VertexAttribIPointer(6, 1, gl::UNSIGNED_SHORT, st, off(offsetof(Vertex, palette)));
+    gl::VertexAttribIPointer(7, 1, gl::UNSIGNED_SHORT, st, off(offsetof(Vertex, lodCoef)));
+    for (gl::GLuint i = 0; i < 8; ++i) gl::EnableVertexAttribArray(i);
+}
+
+void Renderer::uploadModel(const StageData& stage, const Model& model)
+{
+    auto it = stages_.find(&stage);
+    if (it == stages_.end()) return;
+    GpuStage& g = it->second;
+    size_t total = 0;
+    for (const Mesh& m : model.meshes) total += m.vertices.size();
+    if (total == 0) return;
+    gl::GLuint vao = 0, vbo = 0;
+    gl::GenVertexArrays(1, &vao);
+    gl::BindVertexArray(vao);
+    gl::GenBuffers(1, &vbo);
+    gl::BindBuffer(gl::ARRAY_BUFFER, vbo);
+    gl::BufferData(gl::ARRAY_BUFFER, gl::GLsizeiptr(total * sizeof(Vertex)), nullptr, gl::STATIC_DRAW);
+    g.chunks.push_back({vao, vbo});
+    const int chunk = int(g.chunks.size());
+    std::vector<Range>& ranges = g.models[model.key];
+    ranges.clear();
+    size_t at = 0;
+    for (const Mesh& m : model.meshes) {
+        if (m.vertices.empty()) continue;
+        std::vector<Vertex> tmp;
+        gl::BufferSubData(gl::ARRAY_BUFFER, gl::GLintptr(at * sizeof(Vertex)), gl::GLsizeiptr(m.vertices.size() * sizeof(Vertex)),
+                          replPatched(g, m, tmp));
+        ranges.push_back({int(at), int(m.vertices.size()), m.textureSet, m.variant, m.blend, chunk});
+        at += m.vertices.size();
+    }
+    vertexLayout();
+    gl::BindVertexArray(0);
+}
+
 void Renderer::upload(const StageData& stage)
 {
     if (stages_.count(&stage)) return;
@@ -1280,17 +1326,7 @@ void Renderer::upload(const StageData& stage)
         gl::BindBuffer(gl::TEXTURE_BUFFER, 0);
         gl::BindBuffer(gl::ARRAY_BUFFER, g.vbo);
     }
-    const gl::GLsizei st = sizeof(Vertex);
-    auto off = [](size_t o) { return reinterpret_cast<const void*>(o); };
-    gl::VertexAttribPointer(0, 3, gl::FLOAT, gl::FALSE_, st, off(offsetof(Vertex, pos)));
-    gl::VertexAttribPointer(1, 2, gl::FLOAT, gl::FALSE_, st, off(offsetof(Vertex, uv)));
-    gl::VertexAttribPointer(2, 3, gl::FLOAT, gl::FALSE_, st, off(offsetof(Vertex, normal)));
-    gl::VertexAttribIPointer(3, 4, gl::UNSIGNED_SHORT, st, off(offsetof(Vertex, rect)));
-    gl::VertexAttribIPointer(4, 2, gl::UNSIGNED_SHORT, st, off(offsetof(Vertex, flags)));
-    gl::VertexAttribIPointer(5, 4, gl::UNSIGNED_BYTE, st, off(offsetof(Vertex, color)));
-    gl::VertexAttribIPointer(6, 1, gl::UNSIGNED_SHORT, st, off(offsetof(Vertex, palette)));
-    gl::VertexAttribIPointer(7, 1, gl::UNSIGNED_SHORT, st, off(offsetof(Vertex, lodCoef)));
-    for (gl::GLuint i = 0; i < 8; ++i) gl::EnableVertexAttribArray(i);
+    vertexLayout();
     gl::BindVertexArray(0);
 
     gl::PixelStorei(gl::UNPACK_ALIGNMENT, 1);
@@ -1511,6 +1547,10 @@ void Renderer::release(const StageData& stage)
     GpuStage& g = it->second;
     gl::DeleteBuffers(1, &g.vbo);
     gl::DeleteVertexArrays(1, &g.vao);
+    for (auto& [vao, vbo] : g.chunks) {
+        gl::DeleteBuffers(1, &vbo);
+        gl::DeleteVertexArrays(1, &vao);
+    }
     for (GpuSet& s : g.sets) {
         gl::DeleteTextures(1, &s.layers);
         if (s.layersBrown) gl::DeleteTextures(1, &s.layersBrown);
@@ -1721,6 +1761,7 @@ void Renderer::draw(const std::vector<DrawItem>& items, const Camera& cam, int w
     // half height, the view being hor+)
     gl::Uniform2f(uSideClip_, float(width) * 0.5f, eye ? -1.0f : float(height) * 0.5f * (248.0f / 192.0f));   // (vr: whole)
     const GpuStage* bound = nullptr;
+    gl::GLuint boundVao = 0;   // (uploadModel's chunks: a vertex array of their own)
     const GpuSet* setSent = nullptr;   // the set whose light tables are in the uniforms
     int boundSet = -1;
     // prepass (2026-10-27): the opaque pass twice. First depth only (colour writes off, the shader stops after its
@@ -1773,6 +1814,7 @@ void Renderer::draw(const std::vector<DrawItem>& items, const Camera& cam, int w
         const GpuStage& g = *resolved_[ii].g;
         if (&g != bound) {
             gl::BindVertexArray(g.vao);
+            boundVao = g.vao;
             ++stateCalls;
             if (sort || band > 0.0f || !g.modelDepth.empty()) bindTex(8, gl::TEXTURE_BUFFER, g.sortTex);
             bound = &g;
@@ -1833,6 +1875,12 @@ void Renderer::draw(const std::vector<DrawItem>& items, const Camera& cam, int w
         for (const Range& rg : itemRanges) {
             if (rg.variant >= 0 && rg.variant != it.variant) continue;
             if (pass > 0 && rg.blend != (pass == 3)) continue;
+            if (const gl::GLuint vao = rg.chunk > 0 && size_t(rg.chunk) <= g.chunks.size() ? g.chunks[size_t(rg.chunk) - 1].first : g.vao;
+                vao != boundVao) {
+                gl::BindVertexArray(vao);
+                boundVao = vao;
+                ++stateCalls;
+            }
             // a mesh for every set (textureSet -1, arcade): the item's variant, else the model's preferred one
             const int set = rg.set >= 0 ? rg.set : it.variant >= 0 ? it.variant : std::max(it.model->preferredVariant, 0);
             if (set != boundSet && set >= 0 && set < int(g.sets.size())) {

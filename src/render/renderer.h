@@ -110,6 +110,9 @@ public:
     void release(const StageData& stage);
     // Re-sends a model whose vertex positions changed (same vertex count as uploaded), e.g. a generated skin.
     void updateModel(const StageData& stage, const Model& model);
+    // Adds a model to an uploaded stage in a buffer of its own (vita: the game view's models built on first draw); the
+    // model's vertices may go after
+    void uploadModel(const StageData& stage, const Model& model);
     // Re-sends one texture set's colour translation table (TextureSet::xlat layout), e.g. after color_row_set (s1).
     void updateXlat(const StageData& stage, int set, const std::vector<uint8_t>& xlat);
     void draw(const std::vector<DrawItem>& items, const Camera& cam, int width, int height, const RenderOptions& opt);
@@ -150,7 +153,7 @@ public:
 private:
     std::map<uint32_t, std::array<float, 2>> uvScroll_;
     gl::GLint uUVScroll_ = -1;
-    struct Range { int first, count, set, variant; bool blend; };
+    struct Range { int first, count, set, variant; bool blend; int chunk = 0; };   // chunk: 0 the stage's buffer, n chunks[n - 1]
     struct GpuSet {
         Shading shading;
         gl::GLuint layers = 0, layersBrown = 0, luma = 0, xlat = 0, pal = 0;   // layersBrown: PC, TextureSet::layersBrown   // pal: Model 2 polygon palette (TextureSet::basePalette)
@@ -170,7 +173,9 @@ private:
         std::set<uint32_t> replModels;              // texture packs: model keys drawn from a pack's OBJ (updateModel leaves them)
         std::map<uint32_t, int> modelDepth;         // depthopt: a mod's items' own depth mode (StageReplacements::modelDepth)
         gl::GLuint sortBuf = 0, sortTex = 0;        // Draw Depth "Arcade Sort": 4 RGBA32F texels per triangle (sortKeysOf)
+        std::vector<std::pair<gl::GLuint, gl::GLuint>> chunks;   // uploadModel's models: a vertex array and buffer each
     };
+    static void vertexLayout();   // the Vertex attributes from the bound array buffer
     // the triangles' sort keys: the key polygon's 4 corners (model space), texel 0's w = its mode (0 = none: the
     // per-pixel depth)
     static void sortKeysOf(const Mesh& m, size_t count, std::vector<float>& out);
