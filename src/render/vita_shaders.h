@@ -27,4 +27,10 @@ const std::vector<CgShader>& cgShaders();
 // the Cg for a GLSL source (null: none written for it)
 const CgShader* cgFor(const char* glsl, bool fragment);
 
+// the game's picture size (util/vita_app.cpp: 736 x 416, a little over half the screen's pixels; res960.txt the
+// screen's 960 x 544): what SDL_GetWindowSize* report; render/gl_vita.cpp draws framebuffer 0 there and stretches it
+int viewW();
+int viewH();
+void setViewSize(int w, int h);
+
 } // namespace hotd::vita

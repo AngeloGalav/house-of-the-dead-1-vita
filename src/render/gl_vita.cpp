@@ -474,6 +474,10 @@ void vUseProgram(GLuint p)
 
 GLuint gFbo = 0;
 GLint gViewport[4] = {0, 0, 960, 544};
+// the game's picture at a lower resolution (hotd::vita::viewSize, util/vita_app.cpp): framebuffer 0 is gScene's,
+// stretched onto the screen at the swap (presentScene)
+GLuint gSceneFbo = 0, gSceneTex = 0, gSceneDepth = 0, gBlitProg = 0;
+GLint gBlitRect = -1, gBlitTex = -1;
 std::map<GLuint, GLint> gFboHeight;   // the framebuffer -> its colour texture's height
 GLuint gArrayBuffer = 0;
 GLuint gUnit = 0;
@@ -490,7 +494,7 @@ void vBindFramebuffer(GLenum target, GLuint fbo)
 {
     DBGCHECK("vBindFramebuffer");
     gFbo = fbo;
-    glBindFramebuffer(target, fbo);
+    glBindFramebuffer(target, fbo ? fbo : gSceneFbo);
 }
 
 void vFramebufferTexture2D(GLenum target, GLenum attachment, GLenum textarget, GLuint texture, GLint level)
@@ -715,6 +719,12 @@ void vVertexAttribIPointer(GLuint index, GLint size, GLenum type, GLsizei stride
 }
 
 GLboolean vIsVertexArray(GLuint a) { return a ? GL_TRUE : GL_FALSE; }
+GLuint gVao = 0;   // (vitaGL answers no GL_VERTEX_ARRAY_BINDING: presentScene puts it back)
+void vBindVertexArray(GLuint a)
+{
+    gVao = a;
+    glBindVertexArray(a);
+}
 GLboolean vIsTexture(GLuint t) { return t ? GL_TRUE : GL_FALSE; }
 
 // ---- draws --------------------------------------------------------------------------------------------------------
@@ -746,8 +756,8 @@ void beforeDraw(GLint first, GLsizei count)
     if (p.frag != -1 && p.frag != 0) {
         // GL's gl_FragCoord.y from GXM's row: the screen counts from its top; vitaGL draws a framebuffer object
         // turned over (GL's row 0 is its first row), so there WPOS is GL's already
-        const float hgt = gFbo ? float(gFboHeight.count(gFbo) ? gFboHeight[gFbo] : 544) : 544.0f;
-        if (gFbo) glUniform4f(p.frag, 1.0f, 0.0f, hgt, 0.0f);
+        const float hgt = gFbo ? float(gFboHeight.count(gFbo) ? gFboHeight[gFbo] : 544) : gSceneFbo ? float(hotd::vita::viewH()) : 544.0f;
+        if (gFbo || gSceneFbo) glUniform4f(p.frag, 1.0f, 0.0f, hgt, 0.0f);
         else glUniform4f(p.frag, -1.0f, hgt, hgt, 0.0f);
     }
     if (p.viewport != -1 && p.viewport != 0)
@@ -789,13 +799,103 @@ const Proc kProcs[] = {
     P("glActiveTexture", vActiveTexture), P("glBindTexture", vBindTexture), P("glTexParameteri", vTexParameteri),
     P("glGenerateMipmap", vGenerateMipmap), P("glTexImage2D", vTexImage2D), P("glTexSubImage2D", vTexSubImage2D),
     P("glTexImage3D", vTexImage3D), P("glTexSubImage3D", vTexSubImage3D), P("glDeleteTextures", vDeleteTextures),
-    P("glVertexAttribIPointer", vVertexAttribIPointer), P("glIsVertexArray", vIsVertexArray), P("glIsTexture", vIsTexture),
+    P("glVertexAttribIPointer", vVertexAttribIPointer), P("glIsVertexArray", vIsVertexArray), P("glBindVertexArray", vBindVertexArray), P("glIsTexture", vIsTexture),
     P("glDrawArrays", vDrawArrays), P("glGetQueryObjectui64v", vGetQueryObjectui64v),
     P("glUniform1i", vUniform1i), P("glUniform1f", vUniform1f), P("glUniform2f", vUniform2f), P("glUniform3f", vUniform3f),
     P("glUniform4f", vUniform4f), P("glUniform1fv", vUniform1fv), P("glUniform3fv", vUniform3fv),
     P("glUniformMatrix3fv", vUniformMatrix3fv), P("glUniformMatrix4fv", vUniformMatrix4fv),
 };
 #undef P
+
+// the lower resolution's framebuffer and the program that stretches it (the overlay's quad and texture programs)
+void initScene()
+{
+    const int w = hotd::vita::viewW(), h = hotd::vita::viewH();
+    if (w >= 960 && h >= 544) return;
+    glGenTextures(1, &gSceneTex);
+    glBindTexture(GL_TEXTURE_2D, gSceneTex);
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, w, h, 0, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+    glBindTexture(GL_TEXTURE_2D, 0);
+    glGenRenderbuffers(1, &gSceneDepth);
+    glBindRenderbuffer(GL_RENDERBUFFER, gSceneDepth);
+    glRenderbufferStorage(GL_RENDERBUFFER, GL_DEPTH24_STENCIL8, w, h);
+    glGenFramebuffers(1, &gSceneFbo);
+    glBindFramebuffer(GL_FRAMEBUFFER, gSceneFbo);
+    glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, gSceneTex, 0);
+    glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_RENDERBUFFER, gSceneDepth);
+    glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_STENCIL_ATTACHMENT, GL_RENDERBUFFER, gSceneDepth);
+    const GLenum st = glCheckFramebufferStatus(GL_FRAMEBUFFER);
+    // (the GLSL sources only pick the Cg programs: vita_shaders.cpp kQuadVs / kTexFs)
+    static const char* vs = "uniform vec4 uRect;\nvUV = vec2(c.x, 1.0 - c.y);\n";
+    static const char* fs = "uniform sampler2D uTex;\nvoid main() { oColor = texture(uTex, vUV); }\n";
+    const GLuint v = vCreateShader(GL_VERTEX_SHADER), f = vCreateShader(GL_FRAGMENT_SHADER);
+    vShaderSource(v, 1, &vs, nullptr);
+    vShaderSource(f, 1, &fs, nullptr);
+    vCompileShader(v);
+    vCompileShader(f);
+    gBlitProg = vCreateProgram();
+    vAttachShader(gBlitProg, v);
+    vAttachShader(gBlitProg, f);
+    vLinkProgram(gBlitProg);
+    gBlitRect = glGetUniformLocation(gBlitProg, "uRect");
+    gBlitTex = glGetUniformLocation(gBlitProg, "uTex");
+    if (st != GL_FRAMEBUFFER_COMPLETE || !gPrograms[gBlitProg].linked) {
+        SDL_Log("vita: the %d x %d picture could not be set up (framebuffer 0x%x, program %s): 960 x 544", w, h,
+                unsigned(st), gPrograms[gBlitProg].linked ? "ok" : "not linked");
+        glBindFramebuffer(GL_FRAMEBUFFER, 0);
+        glDeleteFramebuffers(1, &gSceneFbo);
+        gSceneFbo = 0;
+        hotd::vita::setViewSize(960, 544);
+        return;
+    }
+    SDL_Log("vita: the game's picture drawn at %d x %d, stretched to 960 x 544", w, h);
+}
+
+// the lower resolution's picture onto the screen (the game's GL state put back after)
+void presentScene()
+{
+    GLint prog = 0, unit = 0, tex = 0, vao = 0, buf = 0;
+    glGetIntegerv(GL_ACTIVE_TEXTURE, &unit);
+    glActiveTexture(GL_TEXTURE0);
+    glGetIntegerv(GL_TEXTURE_BINDING_2D, &tex);
+    vao = GLint(gVao);
+    glGetIntegerv(GL_ARRAY_BUFFER_BINDING, &buf);
+    (void)prog;
+    const GLenum caps[] = {GL_DEPTH_TEST, GL_BLEND, GL_CULL_FACE, GL_SCISSOR_TEST, GL_STENCIL_TEST};
+    GLboolean on[5];
+    for (int i = 0; i < 5; ++i) on[i] = glIsEnabled(caps[i]), glDisable(caps[i]);
+    GLboolean mask[4];
+    glGetBooleanv(GL_COLOR_WRITEMASK, mask);
+    glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
+    const GLuint cur = gCurrent;
+    const GLint vp[4] = {gViewport[0], gViewport[1], gViewport[2], gViewport[3]};
+    glBindFramebuffer(GL_FRAMEBUFFER, 0);
+    glViewport(0, 0, 960, 544);
+    glBindVertexArray(0);
+    vUseProgram(gBlitProg);
+    glBindTexture(GL_TEXTURE_2D, gSceneTex);
+    glUniform1i(gBlitTex, 0);
+    glUniform4f(gBlitRect, -1.0f, 1.0f, 2.0f, -2.0f);   // (the top row first: the texture's GL rows bottom up)
+    const GLuint fbo = gFbo;
+    gFbo = 1;   // (vglFrag: not the screen's; the programs here have none)
+    vDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
+    gFbo = fbo;
+    vglSwapBuffers(GL_FALSE);
+    glBindFramebuffer(GL_FRAMEBUFFER, gFbo ? gFbo : gSceneFbo);
+    glViewport(vp[0], vp[1], vp[2], vp[3]);
+    vUseProgram(cur);
+    glBindTexture(GL_TEXTURE_2D, GLuint(tex));
+    glActiveTexture(GLenum(unit));
+    glBindVertexArray(GLuint(vao));
+    glBindBuffer(GL_ARRAY_BUFFER, GLuint(buf));
+    glColorMask(mask[0], mask[1], mask[2], mask[3]);
+    for (int i = 0; i < 5; ++i)
+        if (on[i]) glEnable(caps[i]);
+}
 
 void initVitaGL()
 {
@@ -822,6 +922,7 @@ void initVitaGL()
     vglSetSemanticBindingMode(VGL_MODE_SHADER_PAIR);   // (Cg with its semantics written out)
     vglWaitVblankStart(GL_TRUE);
     SDL_Log("vita: vitaGL started (960 x 544)");
+    initScene();
 }
 
 } // namespace
@@ -866,7 +967,8 @@ bool __wrap_SDL_GL_SwapWindow(SDL_Window*)
 {
     DBGCHECK("before the swap");
     const uint64_t t0 = sceKernelGetProcessTimeWide();
-    vglSwapBuffers(GL_FALSE);
+    if (gSceneFbo) presentScene();
+    else vglSwapBuffers(GL_FALSE);
     const uint64_t t1 = sceKernelGetProcessTimeWide();
     DBGCHECK("after the swap");
     static uint64_t since = t1, swapUs = 0, draws = 0, verts = 0, bytes = 0;

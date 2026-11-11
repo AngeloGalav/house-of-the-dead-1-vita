@@ -7,6 +7,8 @@
 //     settings/                   made by the game: launcher.ini, scores, hotd.log, the ROM regions
 //     shaders/                    the compiled Cg programs (render/gl_vita.cpp)
 //   app0:data/                    the game's own data/ folder (fonts, menu pictures, languages), in the VPK
+#include "render/vita_shaders.h"
+
 #include <SDL3/SDL.h>
 #include <psp2/io/stat.h>
 #include <psp2/kernel/clib.h>
@@ -302,16 +304,32 @@ SDL_Window* __wrap_SDL_CreateWindow(const char* title, int, int, SDL_WindowFlags
 
 bool __wrap_SDL_GetWindowSizeInPixels(SDL_Window*, int* w, int* h)
 {
-    if (w) *w = 960;
-    if (h) *h = 544;
+    if (w) *w = hotd::vita::viewW();
+    if (h) *h = hotd::vita::viewH();
     return true;
 }
 
 bool __wrap_SDL_GetWindowSize(SDL_Window*, int* w, int* h)
 {
-    if (w) *w = 960;
-    if (h) *h = 544;
+    if (w) *w = hotd::vita::viewW();
+    if (h) *h = hotd::vita::viewH();
     return true;
 }
 
 } // extern "C"
+
+// ---- the game's picture size (render/vita_shaders.h) ---------------------------------------------------------------
+namespace {
+int gViewW = 0, gViewH = 0;
+void viewPick()
+{
+    if (gViewW) return;
+    SceIoStat st;
+    // 736 x 416 (multiples of 32, the screen's shape): the GPU's time went with the pixels on the console
+    const bool full = sceIoGetstat("ux0:data/hotd-rewrithe/res960.txt", &st) >= 0;
+    gViewW = full ? 960 : 736, gViewH = full ? 544 : 416;
+}
+} // namespace
+int hotd::vita::viewW() { viewPick(); return gViewW; }
+int hotd::vita::viewH() { viewPick(); return gViewH; }
+void hotd::vita::setViewSize(int w, int h) { gViewW = w, gViewH = h; }
