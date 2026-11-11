@@ -122,6 +122,9 @@ extern "C" int __wrap_main(int argc, char* argv[])
     // no next chapter's world loaded ahead on a worker (main.cpp ViewPrefetch): in the menu it held Chapter 1's world
     // next to the menu's (out of memory on a console)
     SDL_setenv_unsafe("HOTD_NO_VIEW_PREFETCH", "1", 1);
+    // no second stage's world for the attract (GameView::ensureExtra / prefetchExtra: Chapter 4's beside Chapter 1's ran
+    // out of memory on a console); those scenes are drawn without it
+    SDL_setenv_unsafe("HOTD_NO_EXTRA_STAGE", "1", 1);
 
     // the arguments a desktop shortcut would give: the game's own data, the player's files when they are there
     static std::vector<std::string> args;

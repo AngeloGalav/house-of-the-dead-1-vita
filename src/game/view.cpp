@@ -543,7 +543,7 @@ bool GameView::ensureExtra(int stage, const Runtime& rt)
     if (extraStage_ == stage)
         return true;
     extraVariant_ = -1;
-    if (extraTried_.count(stage) || !source_)
+    if (extraTried_.count(stage) || !source_ || std::getenv("HOTD_NO_EXTRA_STAGE"))
         return false;
     const uint64_t t0 = SDL_GetTicks();
     ExtraLoad r;
