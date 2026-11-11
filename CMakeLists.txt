@@ -567,7 +567,8 @@ if(VITA)
         SDL_GL_MakeCurrent SDL_GL_DestroyContext SDL_GL_SetAttribute SDL_GL_GetAttribute SDL_GL_SetSwapInterval
         SDL_GL_SwapWindow SDL_GL_GetProcAddress
         printf fprintf vprintf vfprintf sprintf snprintf vsprintf vsnprintf asprintf vasprintf   # (util/vita_printf.cpp)
-        malloc realloc calloc memalign)   # (util/vita_app.cpp: bigalloc.txt)
+        malloc realloc calloc memalign   # (util/vita_app.cpp: bigalloc.txt)
+        pthread_create)   # (util/vita_app.cpp: the workers' stack)
     list(TRANSFORM HOTD_VITA_WRAPS PREPEND "-Wl,--wrap=")
     set_target_properties(hotd PROPERTIES LINK_DEPENDS ${CMAKE_SOURCE_DIR}/vita/pad.ld)
     target_link_options(hotd PRIVATE -Wl,-q -Wl,--gc-sections -Wl,-T,${CMAKE_SOURCE_DIR}/vita/pad.ld ${HOTD_VITA_WRAPS})

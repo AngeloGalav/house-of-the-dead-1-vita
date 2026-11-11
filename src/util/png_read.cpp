@@ -13,10 +13,10 @@ bool readPngRgba(const std::string& path, int& width, int& height, std::vector<u
 {
     std::vector<uint8_t> b;
     if (FILE* f = std::fopen(path.c_str(), "rb")) {
-        uint8_t tmp[65536];
+        std::vector<uint8_t> tmp(65536);   // (on the heap: workers read PNGs, and a console worker's stack is small)
         size_t n;
-        while ((n = std::fread(tmp, 1, sizeof tmp, f)) > 0)
-            b.insert(b.end(), tmp, tmp + n);
+        while ((n = std::fread(tmp.data(), 1, tmp.size(), f)) > 0)
+            b.insert(b.end(), tmp.data(), tmp.data() + n);
         std::fclose(f);
     } else {
         err = "cannot open " + path;

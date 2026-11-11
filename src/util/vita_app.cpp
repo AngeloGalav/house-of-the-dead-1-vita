@@ -22,6 +22,7 @@
 #include <cstring>
 #include <exception>
 #include <malloc.h>
+#include <pthread.h>
 #include <new>
 #include <string>
 #include <vector>
@@ -174,6 +175,35 @@ extern "C" int __wrap_main(int argc, char* argv[])
     boot("the end (%d)", start.result);
     sceKernelExitProcess(start.result);
     return start.result;
+}
+
+// ---- threads: std::thread / std::async workers get a 1 MB stack -------------------------------------------------
+// (the VitaSDK's pthreads give a thread made without attributes a small stack: a worker reading a PNG, 64 KB of buffer
+// on its stack, crashed the console with stop reason 0x10006 in SceLibKernel)
+extern "C" int __real_pthread_create(pthread_t* t, const pthread_attr_t* attr, void* (*fn)(void*), void* arg);
+extern "C" int __wrap_pthread_create(pthread_t* t, const pthread_attr_t* attr, void* (*fn)(void*), void* arg)
+{
+    constexpr size_t kStack = 1024 * 1024;
+    if (attr) {
+        size_t have = 0;
+        if (pthread_attr_getstacksize(attr, &have) == 0 && have >= kStack) return __real_pthread_create(t, attr, fn, arg);
+        pthread_attr_t a = *attr;
+        pthread_attr_setstacksize(&a, kStack);
+        return __real_pthread_create(t, &a, fn, arg);
+    }
+    pthread_attr_t a;
+    pthread_attr_init(&a);
+    static bool told = false;
+    if (!told) {
+        size_t def = 0;
+        pthread_attr_getstacksize(&a, &def);
+        boot("threads: the pthreads' default stack %u KB; the workers get %u KB", unsigned(def >> 10), unsigned(kStack >> 10));
+        told = true;
+    }
+    pthread_attr_setstacksize(&a, kStack);
+    const int r = __real_pthread_create(t, &a, fn, arg);
+    pthread_attr_destroy(&a);
+    return r;
 }
 
 // ---- memory: an allocation that fails says how much it asked for and how much was in use (vita_boot.txt) ---------
