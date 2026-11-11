@@ -555,6 +555,7 @@ const char* kWorldLeanVsTail =
     "                     (fl & 64) != 0 ? 127.0 / 255.0 : 1.0);\n"
     "    vRainW = col / 255.0;\n"
     "}\n";
+// (no "row", "column" or other words of the console's Cg as names: "row" stopped this one compiling)
 // the lean vertex program's outputs: TEXCOORD0 uv, the texture's size; 1 its offset in its sheet (x before halving),
 // the layer; 2 the colour table rows (r, g, b as texture y) and the luma table's row start; 3 the light (0..255), cut
 // (PC), mirror u, mirror v; 4 textured, translucent, checker, the alpha; 5 the PC colour
@@ -586,8 +587,8 @@ const char* kWorldLeanFs =
     "            if (v4.y > 0.5 && shade > 14.5) discard;\n"
     "            if (uPrepass > 0.5) return float4(0.0);\n"
     "            float idx = v2.w + shade * 8.0;\n"
-    "            float row = floor((idx + 0.5) / 128.0);\n"
-    "            float lum = floor(tex2D(uLuma, (float2(idx - row * 128.0, row) + 0.5) / 128.0).r * 255.0 + 0.5);\n"
+    "            float lrow = floor((idx + 0.5) / 128.0);\n"
+    "            float lum = floor(tex2D(uLuma, (float2(idx - lrow * 128.0, lrow) + 0.5) / 128.0).r * 255.0 + 0.5);\n"
     "            b = min(floor(lum * v3.x / 256.0), 63.0);\n"
     "        } else {\n"
     "            if (uPrepass > 0.5) return float4(0.0);\n"
