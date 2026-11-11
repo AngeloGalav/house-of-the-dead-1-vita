@@ -98,11 +98,15 @@ On the console:
 4. Performance:
    - the world fragment shader takes 56 s to compile on the console the first time (then it is in the cache): ship
      the console's compiled programs (`ux0:data/hotd-rewrithe/shaders/`) in the VPK;
-   - the world shader reads up to ~12 textures per pixel with the arcade filter;
-   - measured on the console (`vita perf:` in `hotd.log`): the attract's 3D took 450 ms of GPU a frame (39 draws, 5K
-     vertices), the CPU ~30 ms; the loading screen re-uploads a 1058 x 600 layer every frame (CPU, 430 ms a frame);
-   - the arcade texture filter is now off on the Vita (`filter.txt` in the data folder turns it on): to measure;
-   - next cuts: half precision where it is safe, a lower internal resolution, fewer integer ops in the world shader.
+   - measured on the console (`vita perf:` in `hotd.log`, once a second: the frame, the GPU's share, the CPU's parts):
+     - the whole world fragment program (~24 KB) took 300-500 ms of GPU a frame for 11 draws; the polygons' colour
+       alone 1 ms. The lean pair (the default; `wfs_full.txt` / `wfs_flat.txt` in the data folder to compare) does the
+       per-polygon work in the vertex program: 0-60 ms. It leaves out Model 2's light table and specular, the filter,
+       the colour ramp, the grey look and Rainbow Blood;
+     - the CPU now leads: `GameView::draw` 60-315 ms a frame (its GL calls 2-3 ms), split in six parts in the perf line;
+     - the 2D under the 3D uploads a 496 x 384 picture every frame (744 KB);
+     - the loading screen re-uploads a 1058 x 600 layer every frame (430 ms a frame);
+   - `nosound.txt` starts muted (no mixer, no sound board) to measure the audio.
 5. Controls:
    - the Vita pad's mapping (SDL sees a "PSVita Controller");
    - the front touch screen as the gun (touch events → SDL's mouse);
@@ -116,7 +120,7 @@ On the console:
 - The CRT filter and VR: not built for the Vita.
 - 2D sprites: no brown look, no blood colour and no Rainbow Blood on the sprite pages.
 - The arcade microtexture and the "Clean Edges" / "Dithered" cuts: the Cg world shader uses the "Smooth" cut.
-- The live menu background: Auto turns it off on the Vita (the SGX543 counts as weak graphics).
+- The live menu background and its stills: off on the Vita (`HOTD_NO_LIVE_ATTRACT`: a second world ran out of memory).
 - Languages: no Chinese, Japanese, Korean, Arabic or Hebrew (Noto Sans the only font).
 - The PC Mode extras' portraits: not made on the console; used when they are in `settings/pmportraits_*` (they can be
   copied from a PC install).
