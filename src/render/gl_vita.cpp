@@ -140,7 +140,7 @@ void vCompileShader(GLuint shader)
         return;
     }
     // the cache key: the Cg text, the stage and the options (bump the last number when the options change)
-    const uint64_t hash = fnv64(s.cg->cg) ^ (frag ? 0x4653ull : 0x5653ull) ^ 0x1000000000000ull;
+    const uint64_t hash = fnv64(s.cg->cg) ^ (frag ? 0x4653ull : 0x5653ull) ^ 0x2000000000000ull;
     char path[128];
     std::snprintf(path, sizeof path, "%s/%016llx.gxp", kShaderCache, (unsigned long long)hash);
     std::vector<uint8_t> bin;
@@ -153,8 +153,11 @@ void vCompileShader(GLuint shader)
     }
     const Uint64 t0 = SDL_GetTicks();
     uint32_t size = uint32_t(std::strlen(s.cg->cg));
+    // fast maths everywhere, fast integers in the fragment programs (as the vitaGL ports in sh2-vita's
+    // useful_resources); not the vertex programs' (16-bit palette words, bit fields) nor half precision (the world's
+    // texel numbers run past 2048, half floats' last exact integer)
     SceGxmProgram* gxp = shark_compile_shader_extended(s.cg->cg, &size, frag ? SHARK_FRAGMENT_SHADER : SHARK_VERTEX_SHADER,
-                                                       SHARK_OPT_FAST, 0, 0, 0);
+                                                       SHARK_OPT_FAST, 1, 0, frag ? 1 : 0);
     if (!gxp) {
         const SceShaccCgCompileOutput* out = shark_get_internal_compile_output();
         s.log = std::string("vita: Cg ") + s.cg->name + " did not compile:";
@@ -916,12 +919,16 @@ void initVitaGL()
     } else {
         SDL_Log("vita: vitaGL's default GXM rings (gxmrings0.txt)");
     }
+    // triple buffering (openmw's port): the CPU starts the next frame while the GPU draws the last; the console's perf
+    // line showed a frame as the CPU's time plus the GPU's. ux0:data/hotd-rewrithe/double.txt: double buffering
+    const bool triple = sceIoGetstat("ux0:data/hotd-rewrithe/double.txt", &st) < 0;
+    vglUseTripleBuffering(triple ? GL_TRUE : GL_FALSE);
     const unsigned before = unsigned(mallinfo().uordblks >> 20);
     vglInitExtended(0, 960, 544, 16 * 1024 * 1024, SCE_GXM_MULTISAMPLE_NONE);
     SDL_Log("vita: heap in use %u MB before vitaGL, %u MB after", before, unsigned(mallinfo().uordblks >> 20));
     vglSetSemanticBindingMode(VGL_MODE_SHADER_PAIR);   // (Cg with its semantics written out)
     vglWaitVblankStart(GL_TRUE);
-    SDL_Log("vita: vitaGL started (960 x 544)");
+    SDL_Log("vita: vitaGL started (960 x 544, %s buffering)", triple ? "triple" : "double");
     initScene();
 }
 
