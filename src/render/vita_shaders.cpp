@@ -667,6 +667,17 @@ const CgShader* cgFor(const char* glsl, bool fragment)
         if (s.cg == kWorldFs && !full) {
             static const CgShader lean{"world fs (lean)", true, kWorldFsNeedles, kWorldLeanFs, nullptr};
             static const CgShader flat{"world fs (flat)", true, kWorldFsNeedles, kWorldFlatFs, nullptr};
+            if (v && !std::strcmp(v, "nodiscard")) {
+                // a measure only (wfs_nodiscard.txt): the lean program without its discards (see-through texels,
+                // back faces and the checker drawn): what the GPU's hidden-surface removal would save
+                static const std::string src = [] {
+                    std::string f = kWorldLeanFs;
+                    for (size_t at; (at = f.find("discard;")) != std::string::npos;) f.replace(at, 8, ";");
+                    return f;
+                }();
+                static const CgShader nd{"world fs (no discard)", true, kWorldFsNeedles, src.c_str(), nullptr};
+                return &nd;
+            }
             return flatFs ? &flat : &lean;
         }
         if (s.cg == kWorldVs && !full && !flatFs) {

@@ -138,7 +138,9 @@ extern "C" int __wrap_main(int argc, char* argv[])
     // the polygons' colours alone (to measure)
     if (exists(std::string(kData) + "/wfs_full.txt")) SDL_setenv_unsafe("HOTD_VITA_WFS", "full", 1);
     else if (exists(std::string(kData) + "/wfs_flat.txt")) SDL_setenv_unsafe("HOTD_VITA_WFS", "flat", 1);
+    else if (exists(std::string(kData) + "/wfs_nodiscard.txt")) SDL_setenv_unsafe("HOTD_VITA_WFS", "nodiscard", 1);
     boot("world fragment program: %s", std::getenv("HOTD_VITA_WFS") ? std::getenv("HOTD_VITA_WFS") : "lean");
+    boot("the game's picture: %d x %d", hotd::vita::viewW(), hotd::vita::viewH());
     boot("arcade texture filter: %s", std::getenv("HOTD_VITA_FILTER") ? "on (filter.txt)" : "off");
 
     // the arguments a desktop shortcut would give: the game's own data, the player's files when they are there
@@ -325,9 +327,11 @@ void viewPick()
 {
     if (gViewW) return;
     SceIoStat st;
-    // 736 x 416 (multiples of 32, the screen's shape): the GPU's time went with the pixels on the console
-    const bool full = sceIoGetstat("ux0:data/hotd-rewrithe/res960.txt", &st) >= 0;
-    gViewW = full ? 960 : 736, gViewH = full ? 544 : 416;
+    // 736 x 416 (multiples of 32, the screen's shape): the GPU's time went with the pixels on the console;
+    // res960.txt the screen's size, res640.txt 640 x 352 (to measure)
+    if (sceIoGetstat("ux0:data/hotd-rewrithe/res960.txt", &st) >= 0) gViewW = 960, gViewH = 544;
+    else if (sceIoGetstat("ux0:data/hotd-rewrithe/res640.txt", &st) >= 0) gViewW = 640, gViewH = 352;
+    else gViewW = 736, gViewH = 416;
 }
 } // namespace
 int hotd::vita::viewW() { viewPick(); return gViewW; }

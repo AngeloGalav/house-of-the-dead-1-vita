@@ -104,7 +104,15 @@ On the console:
        per-polygon work in the vertex program: 0-60 ms. It leaves out Model 2's light table and specular, the filter,
        the colour ramp, the grey look and Rainbow Blood;
      - the CPU now leads: `GameView::draw` 60-315 ms a frame (its GL calls 2-3 ms), split in six parts in the perf line;
-     - the 2D under the 3D uploads a 496 x 384 picture every frame (744 KB);
+     - the HUD composed and uploaded two or three 496 x 384 pictures a frame (~1.5 MB, 20 ms of CPU): now each
+       upload of a frame has a texture of its own, sent again only when its picture changed, and the widescreen
+       HUD's three pictures (composeSides) are kept while the 2D memory is unchanged, as the single one is;
+     - after that the GPU leads (40-60 ms a frame, nearly all the world's fragment program at 10-13K vertices and
+       100-125 draws: vertices and texture sizes are not the cost). Every world pixel has a `discard`, which turns
+       off the GPU's hidden-surface removal: `wfs_nodiscard.txt` measures the lean program without them (wrong
+       picture: see-through texels drawn) to tell what opaque variants would save;
+     - switches for the frame: `res960.txt` (the screen's size) / `res640.txt` (640 x 352) for the game's picture
+       (default 736 x 416), `double.txt` for double buffering (default triple);
      - the loading screen re-uploads a 1058 x 600 layer every frame (430 ms a frame);
    - `nosound.txt` starts muted (no mixer, no sound board) to measure the audio.
 5. Controls:
