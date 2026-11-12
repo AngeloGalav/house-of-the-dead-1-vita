@@ -134,6 +134,22 @@ bool memoSame(const ComposeMemo& m, const uint8_t* t, const uint8_t* c, const ui
     return m.valid && m.black == blackLevel() && !std::memcmp(m.tiles.data(), t, kMemoTiles) &&
            !std::memcmp(m.pal.data(), p, kMemoPal) && !std::memcmp(m.chars.data(), c, kMemoChars);
 }
+void memoKeep(ComposeMemo& m, const uint8_t* t, const uint8_t* c, const uint8_t* p)
+{
+    m.tiles.assign(t, t + kMemoTiles);
+    m.chars.assign(c, c + kMemoChars);
+    m.pal.assign(p, p + kMemoPal);
+    m.black = blackLevel();
+    m.valid = true;
+}
+// composeSides' (the widescreen HUD's three pictures), with the cells' sides (a byte a cell, four layers)
+struct SidesMemo {
+    ComposeMemo in;
+    std::vector<uint8_t> side, rgba[3];
+    bool any[3] = {};
+};
+SidesMemo gSidesMemo[2];
+constexpr size_t kMemoSide = 4 * 4096;
 #endif
 
 bool Arcade2D::compose(const uint8_t* tileRam, const uint8_t* charRam, const uint8_t* palette, bool high,
@@ -151,13 +167,9 @@ bool Arcade2D::compose(const uint8_t* tileRam, const uint8_t* charRam, const uin
     composeInto(tileRam, charRam, palette, high, side, side ? want : 0, out, any, 1);
 #ifdef __vita__
     if (memo) {
-        memo->tiles.assign(tileRam, tileRam + kMemoTiles);
-        memo->chars.assign(charRam, charRam + kMemoChars);
-        memo->pal.assign(palette, palette + kMemoPal);
+        memoKeep(*memo, tileRam, charRam, palette);
         memo->rgba = rgba;
         memo->any = any[0];
-        memo->black = blackLevel();
-        memo->valid = true;
     }
 #endif
     return any[0];
@@ -166,8 +178,23 @@ bool Arcade2D::compose(const uint8_t* tileRam, const uint8_t* charRam, const uin
 void Arcade2D::composeSides(const uint8_t* tileRam, const uint8_t* charRam, const uint8_t* palette, bool high,
                             const uint8_t* side, std::vector<uint8_t> (&rgba)[3], bool (&any)[3])
 {
+#ifdef __vita__
+    SidesMemo& memo = gSidesMemo[high ? 1 : 0];
+    if (memoSame(memo.in, tileRam, charRam, palette) && memo.side.size() == kMemoSide &&
+        !std::memcmp(memo.side.data(), side, kMemoSide)) {
+        for (int n = 0; n < 3; ++n)
+            rgba[n] = memo.rgba[n], any[n] = memo.any[n];
+        return;
+    }
+#endif
     std::vector<uint8_t>* out[3] = {&rgba[0], &rgba[1], &rgba[2]};
     composeInto(tileRam, charRam, palette, high, side, -1, out, any, 3);
+#ifdef __vita__
+    memoKeep(memo.in, tileRam, charRam, palette);
+    memo.side.assign(side, side + kMemoSide);
+    for (int n = 0; n < 3; ++n)
+        memo.rgba[n] = rgba[n], memo.any[n] = any[n];
+#endif
 }
 
 } // namespace hotd::assets

@@ -162,6 +162,14 @@ private:
     int barRows_ = -1;
     // the arcade 2D layer: one 496 x 384 texture, drawn over the 3D picture
     unsigned program_ = 0, vao_ = 0, texture_ = 0;
+#ifdef __vita__
+    // vita: upload's textures, one for each upload of a frame in order (the last slot for any past it, always sent)
+    struct UploadSlot { unsigned tex = 0; int w = 0, h = 0; std::vector<uint8_t> px; };
+    static constexpr size_t kUploadSlots = 8;
+    UploadSlot uploadSlots_[kUploadSlots];
+    size_t uploadNext_ = 0;
+    bool underDrawn_ = false;
+#endif
     int uRect_ = -1;
     int uTint_ = -1;
     int uUV_ = -1;     // wide2d: the quad's texture range (kVs uUV)   // rainbow2: the sights in the rainbow (a > 0.5: the picture's brightest channel times rgb)

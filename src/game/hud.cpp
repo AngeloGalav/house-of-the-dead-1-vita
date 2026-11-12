@@ -782,6 +782,9 @@ bool Hud::composeEs(const Runtime& rt, const uint8_t* tiles, bool high, unsigned
 bool Hud::drawUnder(const Runtime& rt, int ww, int wh, const float clear[3])
 {
     VITA_PERF_SCOPE(HudUnder);
+#ifdef __vita__
+    uploadNext_ = 0, underDrawn_ = true;   // (the frame's uploads start here, draw() goes on with them)
+#endif
     port::Mem& mem = rt.mem;
     // pcsparks (2026-10-16): the PC's game-over route map (mode 5 sub-modes 2 / 3): the walker (game_over_walker_task,
     // THOTD.EXE 0x4B1448 -> body_draw) shows over the map's opaque picture (real PC pcpolish2\gameover t03351-t03465:
@@ -817,9 +820,33 @@ bool Hud::drawUnder(const Runtime& rt, int ww, int wh, const float clear[3])
 // wide 3 shows the middle wideW pixels of a picture wider than that (tileExtend)
 void Hud::upload(const std::vector<uint8_t>& rgba, int W, int H, int ww, int wh, float dx, bool fit, int wide, int wideW)
 {
+#ifdef __vita__
+    // vita (docs/vita.md): the frame's uploads in order, each with a texture of its own: a picture the same as the one
+    // sent in its place the frame before is not sent again (the HUD sent two or three whole pictures a frame, ~1.5 MB,
+    // most of them unchanged)
+    const size_t n = std::min(uploadNext_++, kUploadSlots - 1);
+    UploadSlot& slot = uploadSlots_[n];
+    if (!slot.tex)
+        gl::GenTextures(1, &slot.tex);
+    const size_t bytes = size_t(W) * size_t(H) * 4;
+    const unsigned tex = slot.tex;
+    gl::BindTexture(gl::TEXTURE_2D, tex);
+    if (n == kUploadSlots - 1 || slot.w != W || slot.h != H || rgba.size() < bytes || slot.px.size() != bytes ||
+        std::memcmp(slot.px.data(), rgba.data(), bytes) != 0) {
+        gl::PixelStorei(gl::UNPACK_ALIGNMENT, 1);
+        gl::TexImage2D(gl::TEXTURE_2D, 0, gl::RGBA8, W, H, 0, gl::RGBA, gl::UNSIGNED_BYTE, rgba.data());
+        slot.w = W, slot.h = H;
+        if (n < kUploadSlots - 1 && rgba.size() >= bytes)
+            slot.px.assign(rgba.begin(), rgba.begin() + std::ptrdiff_t(bytes));
+        else
+            slot.px.clear();
+    }
+#else
+    const unsigned tex = texture_;
     gl::BindTexture(gl::TEXTURE_2D, texture_);
     gl::PixelStorei(gl::UNPACK_ALIGNMENT, 1);
     gl::TexImage2D(gl::TEXTURE_2D, 0, gl::RGBA8, W, H, 0, gl::RGBA, gl::UNSIGNED_BYTE, rgba.data());
+#endif
     const float s = fit ? std::min(float(ww) / float(W), float(wh) / float(H)) : float(wh) / float(H);
     // GitHub #43 (2026-11-04: "bilinear filtering is applied to HUD elements"; MAME 0.286 vs 1.1): the 2D layer (the HUD,
     // the title, the cards) is the tilemap's pixels, never filtered on the arcade (only the 3D's texels are): magnified
@@ -853,7 +880,7 @@ void Hud::upload(const std::vector<uint8_t>& rgba, int W, int H, int ww, int wh,
     if (widened)
         gl::Uniform4f(uUV_, u0, u1, 1.0f, 0.0f);
     gl::ActiveTexture(gl::TEXTURE0);
-    gl::BindTexture(gl::TEXTURE_2D, texture_);
+    gl::BindTexture(gl::TEXTURE_2D, tex);
     gl::BindVertexArray(vao_);
     gl::DrawArrays(gl::TRIANGLE_STRIP, 0, 4);
     gl::BindVertexArray(0);
@@ -2944,6 +2971,11 @@ int Hud::endingCard(const Runtime& rt, int W, int H) const
 void Hud::draw(const Runtime& rt, int ww, int wh, const float aim[4][2], bool showDebug, const std::vector<std::string>& debug)
 {
     VITA_PERF_SCOPE(Hud);
+#ifdef __vita__
+    if (!underDrawn_)
+        uploadNext_ = 0;   // (no drawUnder this frame: the frame's uploads start here)
+    underDrawn_ = false;
+#endif
     const int scale = wh >= 720 && ww >= 1280 ? 3 : 2;
     // ch2video: widescreen: while the chapter card shows (kind177_chapter_card: evt_clrgfst_flags bit 0x20) the window
     // outside the 4:3 screen stays black, as in 4:3. The card covers the 496 x 384 screen only; Chapter 2's world is
