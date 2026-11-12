@@ -108,9 +108,14 @@ On the console:
        upload of a frame has a texture of its own, sent again only when its picture changed, and the widescreen
        HUD's three pictures (composeSides) are kept while the 2D memory is unchanged, as the single one is;
      - after that the GPU leads (40-60 ms a frame, nearly all the world's fragment program at 10-13K vertices and
-       100-125 draws: vertices and texture sizes are not the cost). Every world pixel has a `discard`, which turns
-       off the GPU's hidden-surface removal: `wfs_nodiscard.txt` measures the lean program without them (wrong
-       picture: see-through texels drawn) to tell what opaque variants would save;
+       100-125 draws: vertices and texture sizes are not the cost). A program with a `discard` turns off the GPU's
+       hidden-surface removal: the lean world program now has a twin without discards (render/gl_vita.cpp, the same
+       uniforms sent to both), drawn for the runs of arcade polygons with no see-through shade 15 and no checker
+       (Renderer::cutRuns: the triangles' order kept, at most 8 runs a range; the perf line counts its draws). The
+       lean fragment program does less per pixel: the texel's place and repeat from the vertex program, the packed
+       shades never unpacked (`GpuSet::luma2`, 512 x 128: the luma by texel byte), the gamma and fade one
+       multiply-add. Not yet seen on the console. `wfs_nodiscard.txt` draws everything with the twin (wrong picture:
+       see-through texels drawn) to measure;
      - switches for the frame: `res960.txt` (the screen's size) / `res640.txt` (640 x 352) for the game's picture
        (default 736 x 416), `double.txt` for double buffering (default triple);
      - the loading screen re-uploads a 1058 x 600 layer every frame (430 ms a frame);

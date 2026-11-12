@@ -529,14 +529,20 @@ const char* kWorldFs = CG_HELPERS
 // The console's default world programs (util/vita_app.cpp: wfs_full.txt for kWorldVs / kWorldFs, wfs_flat.txt for
 // kWorldFlatFs). With kWorldFs (~24 KB compiled) the GPU took 300-500 ms a frame for 11 draws, with the polygons' colour
 // alone 1 ms: the cost is the fragment program's length. The lean pair works out in the vertex program what is the same
-// over a polygon (the light, the flags, the colour table rows, the texture's place; arcade back faces dropped there,
-// every vertex of a polygon has the polygon's normal), so the fragment program has floats and five texture reads. It
-// keeps the arcade's nearest shade, the luma and colour tables, the simple light, the gamma and the fade; it leaves out
-// Model 2's light table and specular, the filter, the colour ramp, the grey / sepia look and Rainbow Blood.
+// over a polygon (the light, the flags, the colour table rows, the texture's place in the atlas and its repeat; arcade
+// back faces dropped there, every vertex of a polygon has the polygon's normal), so the fragment program has floats and
+// five texture reads. It keeps the arcade's nearest shade, the luma and colour tables, the simple light, the gamma and
+// the fade; it leaves out Model 2's light table and specular, the filter, the colour ramp, the grey / sepia look and
+// Rainbow Blood.
+// Per pixel, for a textured arcade polygon: the texel's place (the repeat or mirror as one period from the vertex
+// program), the packed byte of two shades, then uLuma2 (Renderer's GpuSet::luma2, 512 x 128: x the byte x 2 + which
+// half, y the luma curve) gives the shade's luma and whether it is the see-through 15, so the shade is never unpacked
+// here; the light picks the colour tables' column. The gamma and the fade are one multiply-add (from the uniforms alone,
+// which the GPU works out once a draw).
 // kWorldVs with these extra uniforms, and this end in place of its outputs (leanWorldVs below)
 const char* kWorldLeanVsUniforms =
     "    uniform float uLighting, uniform float3 uLightDir, uniform float uAmbient, uniform float uCull,\n"
-    "    uniform float uPcCullSign,\n";
+    "    uniform float uPcCullSign, uniform float4 uAtlasV, uniform float4 uAtlasInvV,\n";
 const char* kWorldLeanVsTail =
     "    oPos = pos;\n"
     "    float nn = dot(nrm, nrm);\n"
@@ -546,69 +552,69 @@ const char* kWorldLeanVsTail =
     "    if (cull && m2) oPos = float4(0.0, 0.0, -2.0, 1.0);\n"
     "    int4 rect = int4(ri(aRect.x), ri(aRect.y), ri(aRect.z), ri(aRect.w));\n"
     "    float lay = m2 ? float(ri(aFlagsLayer.y) & 1) : aFlagsLayer.y;\n"
-    "    vUvFl = float4(aUV + uUVScroll, float(rect.z), float(rect.w));\n"
-    "    vRect = float4(float((rect.x - 2048) & 2047), float((rect.y - 1024) & 1023), lay, 0.0);\n"
+    "    float2 sz = float2(rect.zw);\n"
+    // the repeat's period: the texture's size, twice that where it is mirrored (the second half read backwards)
+    "    float2 period = float2((fl & 2) != 0 ? 2.0 * sz.x : sz.x, (fl & 4) != 0 ? 2.0 * sz.y : sz.y);\n"
+    "    float2 sheetOff = float2(float((rect.x - 2048) & 2047), float((rect.y - 1024) & 1023));\n"
+    "    float cols = max(floor(uAtlasV.z + 0.5), 1.0);\n"
+    "    float ty = floor((lay + 0.5) / cols);\n"
+    "    float2 tile = float2((lay - ty * cols) * uAtlasV.x, ty * uAtlasV.y);\n"
+    "    bool textured = (fl & 1) != 0;\n"
+    "    float b0 = floor(floor(255.0 * lf) / 4.0);\n"
+    "    vUvFl = float4(aUV + uUVScroll, period);\n"
+    "    vRect = float4(1.0 / max(period, float2(1.0)), sz);\n"
     "    vColor = float4((floor(col.r + 0.5) + 0.5) / 96.0, (32.0 + floor(col.g + 0.5) + 0.5) / 96.0,\n"
-    "                    (64.0 + floor(col.b + 0.5) + 0.5) / 96.0, floor(col.w + 0.5) * 128.0);\n"
-    "    vWorldLod = float4(255.0 * lf, cull && !m2 ? 1.0 : 0.0, (fl & 2) != 0 ? 1.0 : 0.0, (fl & 4) != 0 ? 1.0 : 0.0);\n"
-    "    vNrmPal = float4((fl & 1) != 0 ? 1.0 : 0.0, (fl & 8) != 0 ? 1.0 : 0.0, (fl & 16) != 0 ? 1.0 : 0.0,\n"
+    "                    (64.0 + floor(col.b + 0.5) + 0.5) / 96.0, (floor(col.w + 0.5) + 0.5) / 128.0);\n"
+    "    vWorldLod = float4(m2 ? (tile + float2(0.0, sheetOff.y) + 0.5) * uAtlasInvV.xy : tile * uAtlasInvV.xy, sheetOff.x,\n"
+    "                       textured ? lf * (255.0 / 256.0) : (b0 + 0.5) / 256.0);\n"
+    "    vNrmPal = float4(textured ? 1.0 : 0.0, (fl & 8) != 0 ? 1.0 : 0.0, (fl & 16) != 0 ? 1.0 : 0.0,\n"
     "                     (fl & 64) != 0 ? 127.0 / 255.0 : 1.0);\n"
-    "    vRainW = col / 255.0;\n"
+    "    vRainW = float4(col.rgb / 255.0, cull && !m2 ? 1.0 : 0.0);\n"
     "}\n";
-// (no "row", "column" or other words of the console's Cg as names: "row" stopped this one compiling)
-// the lean vertex program's outputs: TEXCOORD0 uv, the texture's size; 1 its offset in its sheet (x before halving),
-// the layer; 2 the colour table rows (r, g, b as texture y) and the luma table's row start; 3 the light (0..255), cut
-// (PC), mirror u, mirror v; 4 textured, translucent, checker, the alpha; 5 the PC colour
+// (no "row", "column" or other words of the console's Cg as names: "row" stopped one compiling)
+// the lean vertex program's outputs: TEXCOORD0 uv, the repeat's period; 1 one over the period, the texture's size;
+// 2 the colour table rows (r, g, b) and the luma curve's row, as texture y; 3 the texture's start in the atlas (atlas
+// 0..1; arcade: the texel's centre, its sheet's y offset in), the sheet's x offset (texels, before the halving), the
+// light / 256 (untextured: the colour tables' column); 4 textured, see-through 15, checker, the alpha; 5 the PC colour,
+// a PC back face
 const char* kWorldLeanFs =
     "float4 main(float4 v0 : TEXCOORD0, float4 v1 : TEXCOORD1, float4 v2 : TEXCOORD2, float4 v3 : TEXCOORD3,\n"
     "    float4 v4 : TEXCOORD4, float4 v5 : TEXCOORD5, float4 wpos : WPOS,\n"
-    "    uniform float uShading, uniform sampler2D uLayers, uniform sampler2D uLuma, uniform sampler2D uXlat,\n"
+    "    uniform float uShading, uniform sampler2D uLayers, uniform sampler2D uLuma2, uniform sampler2D uXlat,\n"
     "    uniform float uM2Gamma, uniform float uM2Black, uniform float uClampUV, uniform float uFade,\n"
-    "    uniform float uPrepass, uniform float4 vglAtlas, uniform float4 vglAtlasInv) : COLOR\n"
+    "    uniform float4 vglAtlas, uniform float4 vglAtlasInv) : COLOR\n"
     "{\n"
-    "    if (v3.y > 0.5) discard;\n"
     "    if (v4.z > 0.5 && frac((floor(wpos.x) + floor(wpos.y)) * 0.5) > 0.25) discard;\n"
-    "    float cols = max(floor(vglAtlas.z + 0.5), 1.0);\n"
-    "    float ty = floor((v1.z + 0.5) / cols);\n"
-    "    float2 tile = float2((v1.z - ty * cols) * vglAtlas.x, ty * vglAtlas.y);\n"
     "    float4 o;\n"
     "    if (uShading > 0.5) {\n"
-    "        float b;\n"
+    "        float bx = v3.w;\n"
     "        if (v4.x > 0.5) {\n"
-    "            float2 t = floor(v0.xy), sz = v0.zw, sz2 = 2.0 * sz;\n"
-    "            float2 m = t - sz * floor((t + 0.5) / sz);\n"
-    "            float2 mm = t - sz2 * floor((t + 0.5) / sz2);\n"
-    "            float2 mir = float2(mm.x < sz.x ? mm.x : sz2.x - 1.0 - mm.x, mm.y < sz.y ? mm.y : sz2.y - 1.0 - mm.y);\n"
-    "            float2 q = float2(v3.z > 0.5 ? mir.x : m.x, v3.w > 0.5 ? mir.y : m.y) + v1.xy;\n"
-    "            float hx = floor((q.x + 0.5) * 0.5);\n"
-    "            float pk = floor(tex2D(uLayers, (tile + float2(hx, q.y) + 0.5) * vglAtlasInv.xy).r * 255.0 + 0.5);\n"
-    "            float hi = floor((pk + 0.5) / 16.0);\n"
-    "            float shade = q.x - 2.0 * hx > 0.5 ? hi : pk - hi * 16.0;\n"
-    "            if (v4.y > 0.5 && shade > 14.5) discard;\n"
-    "            if (uPrepass > 0.5) return float4(0.0);\n"
-    "            float idx = v2.w + shade * 8.0;\n"
-    "            float lrow = floor((idx + 0.5) / 128.0);\n"
-    "            float lum = floor(tex2D(uLuma, (float2(idx - lrow * 128.0, lrow) + 0.5) / 128.0).r * 255.0 + 0.5);\n"
-    "            b = min(floor(lum * v3.x / 256.0), 63.0);\n"
-    "        } else {\n"
-    "            if (uPrepass > 0.5) return float4(0.0);\n"
-    "            b = floor(floor(v3.x) / 4.0);\n"
+    "            float2 t = floor(v0.xy);\n"
+    "            float2 m = t - v0.zw * floor((t + 0.5) * v1.xy);\n"
+    "            m = float2(m.x < v1.z ? m.x : v0.z - 1.0 - m.x, m.y < v1.w ? m.y : v0.w - 1.0 - m.y);\n"
+    "            float qx = m.x + v3.z;\n"
+    "            float hx = floor((qx + 0.5) * 0.5);\n"
+    "            float pk = tex2D(uLayers, v3.xy + float2(hx, m.y) * vglAtlasInv.xy).r;\n"
+    "            float4 L = tex2D(uLuma2, float2(pk * (510.0 / 512.0) + (qx - 2.0 * hx + 0.5) / 512.0, v2.w));\n"
+    "            if (v4.y > 0.5 && L.g > 0.5) discard;\n"
+    "            bx = (min(floor(floor(L.r * 255.0 + 0.5) * v3.w), 63.0) + 0.5) / 256.0;\n"
     "        }\n"
-    "        float bx = (b + 0.5) / 256.0;\n"
     "        o = float4(tex2D(uXlat, float2(bx, v2.x)).r, tex2D(uXlat, float2(bx, v2.y)).r, tex2D(uXlat, float2(bx, v2.z)).r, 1.0);\n"
-    "        if (uM2Gamma > 0.5 && uM2Gamma < 1.5) o.rgb = max((floor(o.rgb * 255.0 + 0.5) - 64.0) / 191.0, 0.0);\n"
-    "        else if (uM2Gamma > 1.5) o.rgb = max((floor(o.rgb * 255.0 + 0.5) - uM2Black) / (255.0 - uM2Black), 0.0);\n"
-    "        o.rgb *= uFade;\n"
+    // the gamma (0 none, 1 MAME's max(v - 64, 0) x 255 / 191, 2 Video > Black Level's) and the fade: max(v k - c, 0)
+    "        float blk = uM2Gamma > 1.5 ? uM2Black : 64.0;\n"
+    "        float k = uM2Gamma > 0.5 ? 255.0 / (255.0 - blk) : 1.0, c0 = uM2Gamma > 0.5 ? blk / (255.0 - blk) : 0.0;\n"
+    "        o.rgb = max(o.rgb * (k * uFade) - c0 * uFade, 0.0);\n"
     "    } else {\n"
-    "        float4 c = v5;\n"
+    "        if (v5.w > 0.5) discard;\n"
+    "        float3 c = v5.rgb;\n"
     "        if (v4.x > 0.5) {\n"
-    "            float2 sz = v0.zw;\n"
+    "            float2 sz = v1.zw;\n"
     "            float2 t = uClampUV > 0.5 ? clamp(v0.xy, float2(0.5), sz - 0.5) / sz : v0.xy / sz;\n"
-    "            c = tex2D(uLayers, (tile + clamp(frac(t) * vglAtlas.xy, float2(0.5), vglAtlas.xy - 0.5)) * vglAtlasInv.xy);\n"
-    "            if (c.a < 0.5) discard;\n"
+    "            float4 tc = tex2D(uLayers, v3.xy + clamp(frac(t) * vglAtlas.xy, float2(0.5), vglAtlas.xy - 0.5) * vglAtlasInv.xy);\n"
+    "            if (tc.a < 0.5) discard;\n"
+    "            c = tc.rgb;\n"
     "        }\n"
-    "        if (uPrepass > 0.5) return float4(0.0);\n"
-    "        o = float4(c.rgb, v4.w * uFade);\n"
+    "        o = float4(c, v4.w * uFade);\n"
     "    }\n"
     "    return o;\n"
     "}\n";
@@ -630,7 +636,25 @@ std::string leanWorldVs()
     return vs;
 }
 
+const CgShader& leanFs()
+{
+    static const CgShader lean{"world fs (lean)", true, kWorldFsNeedles, kWorldLeanFs, nullptr};
+    return lean;
+}
+
 } // namespace
+
+const CgShader* opaqueTwin(const CgShader* fs)
+{
+    if (fs != &leanFs()) return nullptr;
+    static const std::string src = [] {
+        std::string f = kWorldLeanFs;
+        for (size_t at; (at = f.find("discard;")) != std::string::npos;) f.replace(at, 8, ";");
+        return f;
+    }();
+    static const CgShader opaque{"world fs (lean, opaque)", true, kWorldFsNeedles, src.c_str(), nullptr};
+    return &opaque;
+}
 
 const std::vector<CgShader>& cgShaders()
 {
@@ -665,20 +689,9 @@ const CgShader* cgFor(const char* glsl, bool fragment)
         const char* v = std::getenv("HOTD_VITA_WFS");
         const bool full = v && !std::strcmp(v, "full"), flatFs = v && !std::strcmp(v, "flat");
         if (s.cg == kWorldFs && !full) {
-            static const CgShader lean{"world fs (lean)", true, kWorldFsNeedles, kWorldLeanFs, nullptr};
             static const CgShader flat{"world fs (flat)", true, kWorldFsNeedles, kWorldFlatFs, nullptr};
-            if (v && !std::strcmp(v, "nodiscard")) {
-                // a measure only (wfs_nodiscard.txt): the lean program without its discards (see-through texels,
-                // back faces and the checker drawn): what the GPU's hidden-surface removal would save
-                static const std::string src = [] {
-                    std::string f = kWorldLeanFs;
-                    for (size_t at; (at = f.find("discard;")) != std::string::npos;) f.replace(at, 8, ";");
-                    return f;
-                }();
-                static const CgShader nd{"world fs (no discard)", true, kWorldFsNeedles, src.c_str(), nullptr};
-                return &nd;
-            }
-            return flatFs ? &flat : &lean;
+            if (v && !std::strcmp(v, "nodiscard")) return opaqueTwin(&leanFs());   // (wfs_nodiscard.txt: a measure)
+            return flatFs ? &flat : &leanFs();
         }
         if (s.cg == kWorldVs && !full && !flatFs) {
             static const std::string src = leanWorldVs();

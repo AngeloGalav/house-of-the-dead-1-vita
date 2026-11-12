@@ -60,13 +60,16 @@ struct Program {
     std::vector<GLuint> shaders;
     bool linked = false;
     bool vid = false;
-    GLint frag = -1, atlas = -1, atlasInv = -1, viewport = -1;
+    GLint frag = -1, atlas = -1, atlasInv = -1, viewport = -1, atlasV = -1, atlasInvV = -1;
     uint32_t gen = 0;                       // which link (vitaGL's uniforms are made again at each)
+    GLuint twin = 0;                        // the lean world program's twin without discards (opaqueTwin), 0 none
     std::map<std::string, GLint> handles;   // uniform name -> the location handed to the game
     std::vector<std::vector<uint8_t>> gxp;  // its programs as linked (the game deletes its shaders after the link)
 };
 std::map<GLuint, Program> gPrograms;
-GLuint gCurrent = 0;
+GLuint gCurrent = 0;   // the game's program
+GLuint gBound = 0;     // vitaGL's (the world's twin while it draws)
+bool gOpaque = false;  // hotd::vita::worldOpaque
 uint32_t gLinks = 0;
 
 // the uniform locations the game gets: small numbers of our own. vitaGL's are pointers to its uniform records, which a
@@ -79,6 +82,8 @@ struct Loc {
     std::string name;
     GLint vgl;
     int comps = 0, elems = 1;   // as the Cg declares it (a matrix: its rows as elements); comps 0: not known
+    mutable GLint tvgl = 0;     // the program's twin's location of the name (Program::twin), for tgen
+    mutable uint32_t tgen = 0;
 };
 std::vector<Loc> gLocs;   // location - 1 -> its record
 
@@ -122,6 +127,7 @@ void vDeleteShader(GLuint shader)
     glDeleteShader(shader);
 }
 
+void compileCg(GLuint shader, Shader& s);
 void vCompileShader(GLuint shader)
 {
     Shader& s = gShaders[shader];
@@ -139,6 +145,13 @@ void vCompileShader(GLuint shader)
         SDL_Log("vita: no Cg for a %s shader; its start:\n%.300s", frag ? "fragment" : "vertex", s.glsl.c_str());
         return;
     }
+    compileCg(shader, s);
+}
+
+// s.cg compiled (or read from the card's cache) into vitaGL's shader
+void compileCg(GLuint shader, Shader& s)
+{
+    const bool frag = s.type == GL_FRAGMENT_SHADER;
     // the cache key: the Cg text, the stage and the options (bump the last number when the options change)
     const uint64_t hash = fnv64(s.cg->cg) ^ (frag ? 0x4653ull : 0x5653ull) ^ 0x2000000000000ull;
     char path[128];
@@ -211,6 +224,12 @@ GLuint vCreateProgram()
 
 void vDeleteProgram(GLuint p)
 {
+    if (auto it = gPrograms.find(p); it != gPrograms.end() && it->second.twin) {
+        const GLuint t = it->second.twin;
+        gPrograms.erase(t);
+        glDeleteProgram(t);
+        if (gBound == t) gBound = 0;
+    }
     gPrograms.erase(p);
     if (gCurrent == p) gCurrent = 0;
     glDeleteProgram(p);
@@ -250,6 +269,44 @@ void vLinkProgram(GLuint p)
     pr.atlas = glGetUniformLocation(p, "vglAtlas");
     pr.atlasInv = glGetUniformLocation(p, "vglAtlasInv");
     pr.viewport = glGetUniformLocation(p, "vglViewport");
+    pr.atlasV = glGetUniformLocation(p, "uAtlasV");
+    pr.atlasInvV = glGetUniformLocation(p, "uAtlasInvV");
+    // the lean world program: its twin without discards, the same vertex program (vitaGL counts a shader's programs)
+    if (pr.twin) { gPrograms.erase(pr.twin); glDeleteProgram(pr.twin); pr.twin = 0; }
+    GLuint vsh = 0;
+    const hotd::vita::CgShader* opaque = nullptr;
+    for (GLuint sh : pr.shaders) {
+        const Shader& x = gShaders[sh];
+        if (x.type == GL_VERTEX_SHADER) vsh = sh;
+        else if (x.cg) opaque = hotd::vita::opaqueTwin(x.cg);
+    }
+    if (!opaque || !vsh) return;
+    const GLuint fsh = vCreateShader(GL_FRAGMENT_SHADER);   // (kept: the twin's alone)
+    Shader& tfs = gShaders[fsh];
+    tfs.cg = opaque;
+    compileCg(fsh, tfs);
+    if (!tfs.compiled) return;
+    const GLuint t = vCreateProgram();
+    Program& tw = gPrograms[t];
+    Program& pp = gPrograms[p];
+    tw.shaders = {vsh, fsh};
+    glAttachShader(t, vsh);
+    glAttachShader(t, fsh);
+    if (const hotd::vita::CgShader* vcg = gShaders[vsh].cg; vcg && vcg->attribs)
+        for (GLuint i = 0; vcg->attribs[i]; ++i)
+            if (*vcg->attribs[i]) glBindAttribLocation(t, i, vcg->attribs[i]);
+    glLinkProgram(t);
+    tw.linked = true;
+    tw.gxp = {gShaders[vsh].gxp, tfs.gxp};
+    tw.gen = ++gLinks;
+    tw.frag = glGetUniformLocation(t, "vglFrag");
+    tw.atlas = glGetUniformLocation(t, "vglAtlas");
+    tw.atlasInv = glGetUniformLocation(t, "vglAtlasInv");
+    tw.viewport = glGetUniformLocation(t, "vglViewport");
+    tw.atlasV = glGetUniformLocation(t, "uAtlasV");
+    tw.atlasInvV = glGetUniformLocation(t, "uAtlasInvV");
+    pp.twin = t;
+    SDL_Log("vita: the world program %u has a twin without discards (%u)", p, t);
 }
 
 void vGetProgramiv(GLuint p, GLenum pname, GLint* params)
@@ -321,6 +378,19 @@ GLint liveLoc(GLint handle, const Loc** out = nullptr)
     }
     if (out) *out = &l;
     return l.vgl == -1 ? 0 : l.vgl;
+}
+
+// the twin's vitaGL location for a record of the bound program (0: no twin, or not in it): a glUniform* writes into
+// its program's record whichever program is bound, so each call goes to both
+GLint twinLoc(const Loc& l)
+{
+    auto it = gPrograms.find(l.prog);
+    if (it == gPrograms.end() || !it->second.twin) return 0;
+    if (l.tgen != it->second.gen) {
+        l.tvgl = glGetUniformLocation(it->second.twin, l.name.c_str());
+        l.tgen = it->second.gen;
+    }
+    return l.tvgl == -1 ? 0 : l.tvgl;
 }
 
 #ifdef HOTD_VITA_GLDEBUG
@@ -418,20 +488,26 @@ void vUniform1i(GLint loc, GLint x)
                   gCurrent, loc, v);
 #endif
     glUniform1i(v, x);
+    const Loc* l = nullptr;
+    liveLoc(loc, &l);
+    if (l)
+        if (const GLint t = twinLoc(*l)) glUniform1i(t, x);
 }
-#define LIVEL(loc) const Loc* l = nullptr; const GLint v = liveLoc(loc, &l); if (v == 0 || !l) return
-void vUniform1f(GLint loc, GLfloat x) { DBGCHECK("vUniform1f"); LIVEL(loc); putFloats(v, *l, &x, 1, 1); }
-void vUniform2f(GLint loc, GLfloat x, GLfloat y) { DBGCHECK("vUniform2f"); LIVEL(loc); const GLfloat a[] = {x, y}; putFloats(v, *l, a, 2, 1); }
-void vUniform3f(GLint loc, GLfloat x, GLfloat y, GLfloat z) { DBGCHECK("vUniform3f"); LIVEL(loc); const GLfloat a[] = {x, y, z}; putFloats(v, *l, a, 3, 1); }
+#define LIVEL(loc) const Loc* l = nullptr; const GLint v = liveLoc(loc, &l); if (v == 0 || !l) return; const GLint tv = twinLoc(*l)
+#define PUT(x, comps, n) putFloats(v, *l, x, comps, n); if (tv) putFloats(tv, *l, x, comps, n)
+void vUniform1f(GLint loc, GLfloat x) { DBGCHECK("vUniform1f"); LIVEL(loc); PUT(&x, 1, 1); }
+void vUniform2f(GLint loc, GLfloat x, GLfloat y) { DBGCHECK("vUniform2f"); LIVEL(loc); const GLfloat a[] = {x, y}; PUT(a, 2, 1); }
+void vUniform3f(GLint loc, GLfloat x, GLfloat y, GLfloat z) { DBGCHECK("vUniform3f"); LIVEL(loc); const GLfloat a[] = {x, y, z}; PUT(a, 3, 1); }
 void vUniform4f(GLint loc, GLfloat x, GLfloat y, GLfloat z, GLfloat w)
 {
     DBGCHECK("vUniform4f");
     LIVEL(loc);
     const GLfloat a[] = {x, y, z, w};
-    putFloats(v, *l, a, 4, 1);
+    PUT(a, 4, 1);
 }
-void vUniform1fv(GLint loc, GLsizei n, const GLfloat* x) { DBGCHECK("vUniform1fv"); LIVEL(loc); putFloats(v, *l, x, 1, n); }
-void vUniform3fv(GLint loc, GLsizei n, const GLfloat* x) { DBGCHECK("vUniform3fv"); LIVEL(loc); putFloats(v, *l, x, 3, n); }
+void vUniform1fv(GLint loc, GLsizei n, const GLfloat* x) { DBGCHECK("vUniform1fv"); LIVEL(loc); PUT(x, 1, n); }
+void vUniform3fv(GLint loc, GLsizei n, const GLfloat* x) { DBGCHECK("vUniform3fv"); LIVEL(loc); PUT(x, 3, n); }
+#undef PUT
 // a matrix: only into a Cg matrix of its size (rows of its width), as many as the Cg has
 bool matrixFits(const Loc& l, int dim, GLsizei& n)
 {
@@ -453,13 +529,13 @@ void vUniformMatrix3fv(GLint loc, GLsizei n, GLboolean t, const GLfloat* x)
 {
     DBGCHECK("vUniformMatrix3fv");
     LIVEL(loc);
-    if (matrixFits(*l, 3, n)) glUniformMatrix3fv(v, n, t, x);
+    if (matrixFits(*l, 3, n)) { glUniformMatrix3fv(v, n, t, x); if (tv) glUniformMatrix3fv(tv, n, t, x); }
 }
 void vUniformMatrix4fv(GLint loc, GLsizei n, GLboolean t, const GLfloat* x)
 {
     DBGCHECK("vUniformMatrix4fv");
     LIVEL(loc);
-    if (matrixFits(*l, 4, n)) glUniformMatrix4fv(v, n, t, x);
+    if (matrixFits(*l, 4, n)) { glUniformMatrix4fv(v, n, t, x); if (tv) glUniformMatrix4fv(tv, n, t, x); }
 }
 #undef LIVEL
 #undef LIVE
@@ -470,7 +546,8 @@ void vUseProgram(GLuint p)
 {
     DBGCHECK("vUseProgram");
     gCurrent = p;
-    glUseProgram(p);
+    if (gBound != p) glUseProgram(p);
+    gBound = p;
 }
 
 // ---- state the draws need -----------------------------------------------------------------------------------------
@@ -610,7 +687,7 @@ void noteUpload(const char* what, GLint internal, GLenum format, GLenum type)
 // vita perf: once a second in hotd.log (the swap): frames, the frame's time and the part waiting in the swap, draws,
 // vertices and texture bytes uploaded
 uint64_t gUploadBytes = 0, gVerts = 0;
-unsigned gDraws = 0;
+unsigned gDraws = 0, gOpaqueDraws = 0;   // (gOpaqueDraws: the world's twin's, without discards)
 // the second's largest upload, to name it in the perf line
 struct BigUp { const char* what = ""; int w = 0, h = 0; uint64_t bytes = 0; unsigned n = 0; };
 BigUp gBigUp;
@@ -735,9 +812,9 @@ GLboolean vIsTexture(GLuint t) { return t ? GL_TRUE : GL_FALSE; }
 GLuint gVidBuf = 0;
 GLsizei gVidCount = 0;
 
-void beforeDraw(GLint first, GLsizei count)
+void beforeDraw(GLuint prog, GLint first, GLsizei count)
 {
-    auto it = gPrograms.find(gCurrent);
+    auto it = gPrograms.find(prog);
     if (it == gPrograms.end()) return;
     const Program& p = it->second;
     if (p.vid) {
@@ -770,6 +847,10 @@ void beforeDraw(GLint first, GLsizei count)
         if (a != gAtlases.end()) {
             glUniform4f(p.atlas, float(a->second.w), float(a->second.h), float(a->second.cols), 0.0f);
             glUniform4f(p.atlasInv, 1.0f / float(a->second.aw), 1.0f / float(a->second.ah), 0.0f, 0.0f);
+            if (p.atlasV != -1 && p.atlasV != 0)
+                glUniform4f(p.atlasV, float(a->second.w), float(a->second.h), float(a->second.cols), 0.0f);
+            if (p.atlasInvV != -1 && p.atlasInvV != 0)
+                glUniform4f(p.atlasInvV, 1.0f / float(a->second.aw), 1.0f / float(a->second.ah), 0.0f, 0.0f);
         }
     }
 }
@@ -778,7 +859,15 @@ void vDrawArrays(GLenum mode, GLint first, GLsizei count)
 {
     DBGCHECK("vDrawArrays");
     ++gDraws, gVerts += uint64_t(count);
-    beforeDraw(first, count);
+    // the world's runs without see-through texels: its twin (opaqueTwin), with the same uniforms
+    GLuint use = gCurrent;
+    if (gOpaque)
+        if (auto it = gPrograms.find(gCurrent); it != gPrograms.end() && it->second.twin) use = it->second.twin, ++gOpaqueDraws;
+    if (use != gBound) {
+        glUseProgram(use);
+        gBound = use;
+    }
+    beforeDraw(use, first, count);
     DBGCHECK("vDrawArrays: its uniforms set");
     glDrawArrays(mode, first, count);
     DBGCHECK("vDrawArrays: drawn");
@@ -934,6 +1023,7 @@ void initVitaGL()
 
 } // namespace
 
+void hotd::vita::worldOpaque(bool on) { gOpaque = on; }
 uint64_t hotd::vitaperf::nowUs() { return sceKernelGetProcessTimeWide(); }
 void hotd::vitaperf::add(Slot k, uint64_t us) { gSlotUs[k] += us; }
 void hotd::vitaperf::count(Counter c) { ++gCounts[c]; }
@@ -978,15 +1068,15 @@ bool __wrap_SDL_GL_SwapWindow(SDL_Window*)
     else vglSwapBuffers(GL_FALSE);
     const uint64_t t1 = sceKernelGetProcessTimeWide();
     DBGCHECK("after the swap");
-    static uint64_t since = t1, swapUs = 0, draws = 0, verts = 0, bytes = 0;
+    static uint64_t since = t1, swapUs = 0, draws = 0, opaque = 0, verts = 0, bytes = 0;
     static unsigned frames = 0;
-    swapUs += t1 - t0, draws += gDraws, verts += gVerts, bytes += gUploadBytes, ++frames;
-    gDraws = 0, gVerts = 0, gUploadBytes = 0;
+    swapUs += t1 - t0, draws += gDraws, opaque += gOpaqueDraws, verts += gVerts, bytes += gUploadBytes, ++frames;
+    gDraws = 0, gOpaqueDraws = 0, gVerts = 0, gUploadBytes = 0;
     if (t1 - since >= 1000000) {
         const double s = double(t1 - since) / 1e6, f = double(frames);
-        SDL_Log("vita perf: %.1f fps, a frame %.1f ms (%.1f of it in the swap: the GPU), %.0f draws, %.0fK vertices, %.0f KB "
-                "uploaded a frame", f / s, s * 1000.0 / f, double(swapUs) / 1000.0 / f, double(draws) / f,
-                double(verts) / f / 1000.0, double(bytes) / f / 1024.0);
+        SDL_Log("vita perf: %.1f fps, a frame %.1f ms (%.1f of it in the swap: the GPU), %.0f draws (%.0f without discards), "
+                "%.0fK vertices, %.0f KB uploaded a frame", f / s, s * 1000.0 / f, double(swapUs) / 1000.0 / f,
+                double(draws) / f, double(opaque) / f, double(verts) / f / 1000.0, double(bytes) / f / 1024.0);
         auto ms = [&](hotd::vitaperf::Slot k) { return double(gSlotUs[k]) / 1000.0 / f; };
         using namespace hotd::vitaperf;
         SDL_Log("vita perf:   CPU a frame: logic %.1f ms, sound %.1f, view %.1f (its GL draw %.1f), HUD under %.1f, HUD %.1f, "
@@ -998,7 +1088,7 @@ bool __wrap_SDL_GL_SwapWindow(SDL_Window*)
                 double(gCounts[RomPages].exchange(0)) / f);
         for (uint64_t& u : gSlotUs) u = 0;
         gBigUp = BigUp{};
-        since = t1, swapUs = draws = verts = bytes = 0, frames = 0;
+        since = t1, swapUs = draws = opaque = verts = bytes = 0, frames = 0;
     }
     return true;
 }

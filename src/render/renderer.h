@@ -153,10 +153,23 @@ public:
 private:
     std::map<uint32_t, std::array<float, 2>> uvScroll_;
     gl::GLint uUVScroll_ = -1;
-    struct Range { int first, count, set, variant; bool blend; int chunk = 0; };   // chunk: 0 the stage's buffer, n chunks[n - 1]
+    struct Range {
+        int first, count, set, variant;
+        bool blend;
+        int chunk = 0;   // 0 the stage's buffer, n chunks[n - 1]
+#ifdef __vita__
+        // vita: the range as runs of whole triangles in its order, {first (from the range's), count, needs discards}
+        // (an arcade polygon with see-through shade 15 or the checker: the rest draw with the world program's twin
+        // without discards, render/vita_shaders.h opaqueTwin); empty: all of it with discards
+        std::vector<std::array<int, 3>> runs;
+#endif
+    };
     struct GpuSet {
         Shading shading;
-        gl::GLuint layers = 0, layersBrown = 0, luma = 0, xlat = 0, pal = 0;   // layersBrown: PC, TextureSet::layersBrown   // pal: Model 2 polygon palette (TextureSet::basePalette)
+        gl::GLuint layers = 0, layersBrown = 0, luma = 0, xlat = 0, pal = 0;
+#ifdef __vita__
+        gl::GLuint luma2 = 0;   // vita: the luma curves by packed texel byte (render/vita_shaders.cpp kWorldLeanFs), unit 9
+#endif   // layersBrown: PC, TextureSet::layersBrown   // pal: Model 2 polygon palette (TextureSet::basePalette)
         bool lightKnown = false;
         float lightDir[3] = {0, 1, 0}, diffuse[32] = {}, ambient[32] = {}, specScale[32] = {}, specCtl[32] = {};
         gl::GLuint replMap = 0;   // texture packs (assets/mods.h): 512 x 517 RGBA16UI, shader key -> atlas x | layer << 11, y, w, h
@@ -179,6 +192,9 @@ private:
     // the triangles' sort keys: the key polygon's 4 corners (model space), texel 0's w = its mode (0 = none: the
     // per-pixel depth)
     static void sortKeysOf(const Mesh& m, size_t count, std::vector<float>& out);
+#ifdef __vita__
+    static void cutRuns(Range& r, const Mesh& m);   // Range::runs from the mesh's triangles
+#endif
     std::map<const StageData*, GpuStage> stages_;
     struct Resolved { const GpuStage* g = nullptr; const std::vector<Range>* ranges = nullptr; };
     std::vector<Resolved> resolved_;   // perf: draw's items -> their stage and model ranges (kept: no allocation a frame)

@@ -1,5 +1,8 @@
 #include "render/renderer.h"
 #include "util/vita_perf.h"
+#ifdef __vita__
+#include "render/vita_shaders.h"
+#endif
 
 #include "assets/mods.h"
 #include "render/gamma.h"
@@ -1055,6 +1058,9 @@ bool Renderer::init(std::string& err)
         gl::Uniform1i(gl::GetUniformLocation(pr, "uRepl"), 6);
         gl::Uniform1i(gl::GetUniformLocation(pr, "uReplRef"), 7);
         gl::Uniform1i(gl::GetUniformLocation(pr, "uSortKeys"), 8);
+#ifdef __vita__
+        gl::Uniform1i(gl::GetUniformLocation(pr, "uLuma2"), 9);
+#endif
         return pr;
     };
     // depthfix: Depth Buffer's key band per pixel (KEY_BAND_FRAG: gl_FragDepth, so its own program: the other modes
@@ -1214,6 +1220,25 @@ void Renderer::vertexLayout()
     for (gl::GLuint i = 0; i < 8; ++i) gl::EnableVertexAttribArray(i);
 }
 
+#ifdef __vita__
+void Renderer::cutRuns(Range& r, const Mesh& m)
+{
+    // (more runs than this: one draw with discards, the draws' own cost past what the hidden-surface removal saves)
+    constexpr size_t kMaxRuns = 8;
+    r.runs.clear();
+    const size_t tris = m.vertices.size() / 3;
+    for (size_t t = 0; t < tris; ++t) {
+        uint16_t f = 0;
+        for (size_t k = 0; k < 3; ++k) f |= m.vertices[t * 3 + k].flags;
+        const int cut = (f & kChecker) || ((f & kTextured) && (f & kTranslucent)) ? 1 : 0;
+        if (!r.runs.empty() && r.runs.back()[2] == cut) r.runs.back()[1] += 3;
+        else r.runs.push_back({int(t * 3), 3, cut});
+    }
+    if (!r.runs.empty() && size_t(r.count) > tris * 3) r.runs.back()[1] += r.count - int(tris * 3);   // (a stray vertex)
+    if (r.runs.size() > kMaxRuns || (r.runs.size() == 1 && r.runs[0][2])) r.runs.clear();
+}
+#endif
+
 void Renderer::uploadModel(const StageData& stage, const Model& model)
 {
     auto it = stages_.find(&stage);
@@ -1239,6 +1264,9 @@ void Renderer::uploadModel(const StageData& stage, const Model& model)
         gl::BufferSubData(gl::ARRAY_BUFFER, gl::GLintptr(at * sizeof(Vertex)), gl::GLsizeiptr(m.vertices.size() * sizeof(Vertex)),
                           replPatched(g, m, tmp));
         ranges.push_back({int(at), int(m.vertices.size()), m.textureSet, m.variant, m.blend, chunk});
+#ifdef __vita__
+        cutRuns(ranges.back(), m);
+#endif
         at += m.vertices.size();
     }
     vertexLayout();
@@ -1277,6 +1305,9 @@ void Renderer::upload(const StageData& stage)
         for (const Mesh& m : model.meshes) {
             if (m.vertices.empty()) continue;
             ranges.push_back({int(total), int(m.vertices.size()), m.textureSet, m.variant, m.blend});
+#ifdef __vita__
+            cutRuns(ranges.back(), m);
+#endif
             total += m.vertices.size();
         }
     }
@@ -1379,6 +1410,25 @@ void Renderer::upload(const StageData& stage)
             };
             table(s.luma, 128, 128, ts.luma);
             table(s.xlat, 256, 96, ts.xlat);
+#ifdef __vita__
+            {   // texel (byte x 2 + half, curve): the luma of the byte's shade (half 0: the low one) and 255 for shade 15
+                std::vector<uint8_t> l2(512 * 128 * 4, 0);
+                for (int c = 0; c < 128; ++c)
+                    for (int x = 0; x < 512; ++x) {
+                        const int shade = (x & 1) ? (x >> 1) >> 4 : (x >> 1) & 15;
+                        const size_t at = size_t(c) * 128 + size_t(shade) * 8;
+                        uint8_t* d = &l2[(size_t(c) * 512 + size_t(x)) * 4];
+                        d[0] = at < ts.luma.size() ? ts.luma[at] : 0;
+                        d[1] = shade == 15 ? 255 : 0;
+                        d[3] = 255;
+                    }
+                gl::GenTextures(1, &s.luma2);
+                gl::BindTexture(gl::TEXTURE_2D, s.luma2);
+                gl::TexImage2D(gl::TEXTURE_2D, 0, gl::RGBA8, 512, 128, 0, gl::RGBA, gl::UNSIGNED_BYTE, l2.data());
+                gl::TexParameteri(gl::TEXTURE_2D, gl::TEXTURE_MIN_FILTER, gl::NEAREST);
+                gl::TexParameteri(gl::TEXTURE_2D, gl::TEXTURE_MAG_FILTER, gl::NEAREST);
+            }
+#endif
             // the set's polygon palette (base colours by Vertex::palette)
             std::vector<uint16_t> pal(ts.basePalette);
             pal.resize(1024, 0);
@@ -1580,6 +1630,9 @@ void Renderer::release(const StageData& stage)
         gl::DeleteTextures(1, &s.layers);
         if (s.layersBrown) gl::DeleteTextures(1, &s.layersBrown);
         if (s.luma) gl::DeleteTextures(1, &s.luma);
+#ifdef __vita__
+        if (s.luma2) gl::DeleteTextures(1, &s.luma2);
+#endif
         if (s.xlat) gl::DeleteTextures(1, &s.xlat);
         if (s.pal) gl::DeleteTextures(1, &s.pal);
         if (s.replMap) gl::DeleteTextures(1, &s.replMap);
@@ -1729,8 +1782,8 @@ void Renderer::draw(const std::vector<DrawItem>& items, const Camera& cam, int w
     set1i(kGrey, uGrey_, opt.grey ? 1 : 0);
     set1i(kHasRepl, uHasRepl_, 0);
     stateCalls -= 2;
-    gl::GLuint unitTex[9] = {0, 0, 0, palAnim_, 0, 0, 0, 0, 0};
-    bool unitKnown[9] = {false, false, false, true, false, false, false, false, false};
+    gl::GLuint unitTex[10] = {0, 0, 0, palAnim_, 0, 0, 0, 0, 0, 0};
+    bool unitKnown[10] = {false, false, false, true, false, false, false, false, false, false};
     // Draw Depth (renderer.h): Arcade Sort, the polygons' sort keys on unit 8
     static const bool sortExact = std::getenv("HOTD_SORT_EXACT") != nullptr;   // debugging: the keys not rounded
     gl::Uniform1i(uSort_, sort ? (sortExact ? 2 : 1) : 0);
@@ -1952,6 +2005,9 @@ void Renderer::draw(const std::vector<DrawItem>& items, const Camera& cam, int w
                     bindTex(1, gl::TEXTURE_2D, s.luma);
                     bindTex(2, gl::TEXTURE_2D, s.xlat);
                     bindTex(4, gl::TEXTURE_2D, s.pal);
+#ifdef __vita__
+                    bindTex(9, gl::TEXTURE_2D, s.luma2);
+#endif
                 } else if (!unitKnown[1]) {   // compat: never an empty unit under a live sampler (makeSpareTextures)
                     bindTex(1, gl::TEXTURE_2D, spareFloat_);
                     bindTex(2, gl::TEXTURE_2D, spareFloat_);
@@ -1973,6 +2029,18 @@ void Renderer::draw(const std::vector<DrawItem>& items, const Camera& cam, int w
                 const float* lv = it.hasLight ? it.light : g.sets[size_t(set)].lightDir;
                 set3f(kM2Light, uM2Light_, lv);
             }
+#ifdef __vita__
+            // the runs without see-through texels with the world program's twin without discards (Range::runs)
+            if (!rg.runs.empty() && set >= 0 && set < int(g.sets.size()) && g.sets[size_t(set)].shading == Shading::Model2Indexed) {
+                for (const std::array<int, 3>& run : rg.runs) {
+                    hotd::vita::worldOpaque(run[2] == 0);
+                    gl::DrawArrays(gl::TRIANGLES, rg.first + run[0], run[1]);
+                    ++drawCalls;
+                }
+                hotd::vita::worldOpaque(false);
+                continue;
+            }
+#endif
             gl::DrawArrays(gl::TRIANGLES, rg.first, rg.count);
             ++drawCalls;
         }

@@ -27,6 +27,12 @@ const std::vector<CgShader>& cgShaders();
 // the Cg for a GLSL source (null: none written for it)
 const CgShader* cgFor(const char* glsl, bool fragment);
 
+// the lean world fragment program without its discards (null for any other): render/gl_vita.cpp links a second world
+// program with it and draws with that the runs of arcade polygons that need none (no see-through 15, no checker), so the
+// GPU's hidden-surface removal stays on for them; worldOpaque(true) before such a draw (Renderer::draw), false after
+const CgShader* opaqueTwin(const CgShader* fs);
+void worldOpaque(bool on);
+
 // the game's picture size (util/vita_app.cpp: 736 x 416, a little over half the screen's pixels; res960.txt the
 // screen's 960 x 544): what SDL_GetWindowSize* report; render/gl_vita.cpp draws framebuffer 0 there and stretches it
 int viewW();
