@@ -18,6 +18,7 @@
 #include <psp2/gxm.h>
 #include <psp2/kernel/clib.h>
 #include <psp2/kernel/processmgr.h>
+#include <psp2/ctrl.h>
 #include <psp2/display.h>
 #include <psp2/io/stat.h>
 #include <vitaGL.h>
@@ -69,7 +70,10 @@ struct Program {
 std::map<GLuint, Program> gPrograms;
 GLuint gCurrent = 0;   // the game's program
 GLuint gBound = 0;     // vitaGL's (the world's twin while it draws)
-bool gOpaque = false;  // hotd::vita::worldOpaque
+hotd::vita::WorldDraw gWorldDraw = hotd::vita::kWorldOther;   // hotd::vita::worldDraw
+// SELECT + L on the console cycles it (to compare in the same place): 0 the twin for the opaque runs, 1 never (every
+// world draw with discards), 2 for every arcade draw (a measure: see-through texels drawn)
+int gTwinMode = 0;
 uint32_t gLinks = 0;
 
 // the uniform locations the game gets: small numbers of our own. vitaGL's are pointers to its uniform records, which a
@@ -861,7 +865,7 @@ void vDrawArrays(GLenum mode, GLint first, GLsizei count)
     ++gDraws, gVerts += uint64_t(count);
     // the world's runs without see-through texels: its twin (opaqueTwin), with the same uniforms
     GLuint use = gCurrent;
-    if (gOpaque)
+    if ((gTwinMode == 0 && gWorldDraw == hotd::vita::kWorldArcadeOpaque) || (gTwinMode == 2 && gWorldDraw != hotd::vita::kWorldOther))
         if (auto it = gPrograms.find(gCurrent); it != gPrograms.end() && it->second.twin) use = it->second.twin, ++gOpaqueDraws;
     if (use != gBound) {
         glUseProgram(use);
@@ -1023,7 +1027,7 @@ void initVitaGL()
 
 } // namespace
 
-void hotd::vita::worldOpaque(bool on) { gOpaque = on; }
+void hotd::vita::worldDraw(WorldDraw kind) { gWorldDraw = kind; }
 uint64_t hotd::vitaperf::nowUs() { return sceKernelGetProcessTimeWide(); }
 void hotd::vitaperf::add(Slot k, uint64_t us) { gSlotUs[k] += us; }
 void hotd::vitaperf::count(Counter c) { ++gCounts[c]; }
@@ -1067,6 +1071,19 @@ bool __wrap_SDL_GL_SwapWindow(SDL_Window*)
     if (gSceneFbo) presentScene();
     else vglSwapBuffers(GL_FALSE);
     const uint64_t t1 = sceKernelGetProcessTimeWide();
+    {   // SELECT + L: the world twin's mode (gTwinMode), on the press
+        static bool held = false;
+        SceCtrlData pad{};
+        sceCtrlPeekBufferPositive(0, &pad, 1);
+        const bool now = (pad.buttons & SCE_CTRL_SELECT) && (pad.buttons & SCE_CTRL_LTRIGGER);
+        if (now && !held) {
+            gTwinMode = (gTwinMode + 1) % 3;
+            static const char* const kNames[] = {"for the opaque runs (the default)", "off: every world draw with discards",
+                                                 "for every arcade draw (a measure: see-through texels drawn)"};
+            SDL_Log("vita: SELECT + L: the world program's twin without discards %s", kNames[gTwinMode]);
+        }
+        held = now;
+    }
     DBGCHECK("after the swap");
     static uint64_t since = t1, swapUs = 0, draws = 0, opaque = 0, verts = 0, bytes = 0;
     static unsigned frames = 0;
@@ -1074,9 +1091,9 @@ bool __wrap_SDL_GL_SwapWindow(SDL_Window*)
     gDraws = 0, gOpaqueDraws = 0, gVerts = 0, gUploadBytes = 0;
     if (t1 - since >= 1000000) {
         const double s = double(t1 - since) / 1e6, f = double(frames);
-        SDL_Log("vita perf: %.1f fps, a frame %.1f ms (%.1f of it in the swap: the GPU), %.0f draws (%.0f without discards), "
-                "%.0fK vertices, %.0f KB uploaded a frame", f / s, s * 1000.0 / f, double(swapUs) / 1000.0 / f,
-                double(draws) / f, double(opaque) / f, double(verts) / f / 1000.0, double(bytes) / f / 1024.0);
+        SDL_Log("vita perf: %.1f fps, a frame %.1f ms (%.1f of it in the swap: the GPU), %.0f draws (%.0f without discards, "
+                "twin mode %d), %.0fK vertices, %.0f KB uploaded a frame", f / s, s * 1000.0 / f, double(swapUs) / 1000.0 / f,
+                double(draws) / f, double(opaque) / f, gTwinMode, double(verts) / f / 1000.0, double(bytes) / f / 1024.0);
         auto ms = [&](hotd::vitaperf::Slot k) { return double(gSlotUs[k]) / 1000.0 / f; };
         using namespace hotd::vitaperf;
         SDL_Log("vita perf:   CPU a frame: logic %.1f ms, sound %.1f, view %.1f (its GL draw %.1f), HUD under %.1f, HUD %.1f, "

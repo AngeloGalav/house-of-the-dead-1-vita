@@ -2031,13 +2031,18 @@ void Renderer::draw(const std::vector<DrawItem>& items, const Camera& cam, int w
             }
 #ifdef __vita__
             // the runs without see-through texels with the world program's twin without discards (Range::runs)
-            if (!rg.runs.empty() && set >= 0 && set < int(g.sets.size()) && g.sets[size_t(set)].shading == Shading::Model2Indexed) {
+            if (set >= 0 && set < int(g.sets.size()) && g.sets[size_t(set)].shading == Shading::Model2Indexed) {
+                if (rg.runs.empty()) {
+                    hotd::vita::worldDraw(hotd::vita::kWorldArcadeCut);
+                    gl::DrawArrays(gl::TRIANGLES, rg.first, rg.count);
+                    ++drawCalls;
+                }
                 for (const std::array<int, 3>& run : rg.runs) {
-                    hotd::vita::worldOpaque(run[2] == 0);
+                    hotd::vita::worldDraw(run[2] ? hotd::vita::kWorldArcadeCut : hotd::vita::kWorldArcadeOpaque);
                     gl::DrawArrays(gl::TRIANGLES, rg.first + run[0], run[1]);
                     ++drawCalls;
                 }
-                hotd::vita::worldOpaque(false);
+                hotd::vita::worldDraw(hotd::vita::kWorldOther);
                 continue;
             }
 #endif

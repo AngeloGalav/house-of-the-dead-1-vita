@@ -115,7 +115,8 @@ On the console:
        lean fragment program does less per pixel: the texel's place and repeat from the vertex program, the packed
        shades never unpacked (`GpuSet::luma2`, 512 x 128: the luma by texel byte), the gamma and fade one
        multiply-add. Not yet seen on the console. `wfs_nodiscard.txt` draws everything with the twin (wrong picture:
-       see-through texels drawn) to measure;
+       see-through texels drawn) to measure; SELECT + L in the game cycles the twin's use (opaque runs / never /
+       every arcade draw), logged and in the perf line, to compare in the same place;
      - switches for the frame: `res960.txt` (the screen's size) / `res640.txt` (640 x 352) for the game's picture
        (default 736 x 416), `double.txt` for double buffering (default triple);
      - the loading screen re-uploads a 1058 x 600 layer every frame (430 ms a frame);
