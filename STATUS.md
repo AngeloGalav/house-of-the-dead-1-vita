@@ -1,14 +1,11 @@
 # PS Vita port: status
 
-Last updated: 2026-11-11. **Tests run on the console only** (Vita3K is no longer used).
+Last updated: 2026-12-22. **Tests run on the console only** (Vita3K is no longer used).
 
 ## In short
 
-The VPK (7.4 MB) builds in Docker. In Vita3K the game started, checked the ROMs and the PC files (all valid), started
-vitaGL, compiled the Cg shaders, opened the audio and the arcade sound board and presented frames, before Vita3K
-itself crashed. **It has not yet been seen working on a real console.** The first try, an older build, froze the
-whole Vita; this build fixes the uniform writes that broke the heap and the memory run out at start-up, both likely
-causes.
+The VPK (7.4 MB) builds in Docker and the game runs on a real console: Chapter 1 is playable with sound at 28-52 fps
+(2026-12-22). Next: the frame drops, the sky, the touch aim (built, to be tested), then the menus' size.
 
 ## How to use it
 
@@ -96,6 +93,37 @@ On the console:
    - the front end reads `main_data` again;
    - Chapter 1's world is preloaded in the background.
 4. Performance:
+   - 2026-12-22, seen on the console: Chapter 1 at 28-52 fps (mostly 38-46), 20-36 ms a frame
+     (was ~85); the sound works:
+     - blending is off for the world's solid geometry. It was on for everything, and vitaGL builds the blend into the
+       fragment program: the GPU's hidden-surface removal skips blended draws, so every hidden polygon was shaded in
+       full and the twin without discards could gain nothing;
+     - each mesh has its solid triangles first (`Renderer::solidFirst`, `Range::solid`), and the opaque pass draws every
+       item's solid part, then every item's see-through part. To check: decals and layered textures (coplanar polygons
+       now rely on their depth bias alone between the two kinds);
+     - the arcade 2D layer is kept between frames (`Arcade2D::keep`): only 8-line bands whose inputs changed are
+       composed (the same pixels as `compose`, checked on the host over 3000 random frames), sent as 64-line strips
+       (`Hud::drawKept`), and empty strips are not drawn;
+     - changed pictures are sent whole again, not with `TexSubImage2D`: vitaGL first copies a recently drawn texture
+       back out of the GPU's memory;
+     - Sound "Auto" is the PC sound on the Vita. It was the emulated sound board (68000 + SCSP) in the audio callback;
+       "Arcade" in the options still starts it. The mixer runs on the second core;
+     - second round, **built, not yet seen on the console**:
+       - the sky dome showed as a box: the lean world program lit each polygon by its direction instead of Model 2's
+         light table, by which every sky face is 255 (up to 23 values instead, measured on the ROM's sky models). The
+         table is now in the vertex program (each polygon has one normal), for the whole world;
+       - touch: SDL's pointer is in its 960 x 544 window, the game read it in the picture's 736 x 416
+         (`util/vita_app.cpp`, the wraps of `SDL_PollEvent` and others);
+       - hitches: the music file is read on a thread (~0.6 s), `hotd.log` is written by a thread, the polygon and texture
+         regions are held in memory during play if the heap keeps 30 MB (`readWhole`; models built on first draw read
+         the card, ~250 ms), else they stay on the card (the log says which);
+       - the 2D layer's hash in 32-bit steps; the GL layer's own uniforms sent only when they change;
+       - SELECT + R: steady 30 fps against the free rate. With vsync a frame over 16.7 ms waits for the next refresh, so
+         ~17 ms of CPU a frame swings between 60 and 30: what is left is getting the CPU under 16 ms (GL draw 4-6 ms for
+         140-240 draws, matching ~2, 2D layer ~2.4, ~3.5 outside the measured parts);
+     - open: the menus are too small on the console (user, 2026-12-22); the first seconds of a chapter (its card, the
+       old 2D path) at ~15 fps;
+     - the heap heartbeat in `vita_boot.txt` only with `bigalloc.txt` (it locked malloc once a second).
    - the world fragment shader takes 56 s to compile on the console the first time (then it is in the cache): ship
      the console's compiled programs (`ux0:data/hotd-rewrithe/shaders/`) in the VPK;
    - measured on the console (`vita perf:` in `hotd.log`, once a second: the frame, the GPU's share, the CPU's parts):
@@ -111,7 +139,7 @@ On the console:
        100-125 draws: vertices and texture sizes are not the cost). A program with a `discard` turns off the GPU's
        hidden-surface removal: the lean world program now has a twin without discards (render/gl_vita.cpp, the same
        uniforms sent to both), drawn for the runs of arcade polygons with no see-through shade 15 and no checker
-       (Renderer::cutRuns: the triangles' order kept, at most 8 runs a range; the perf line counts its draws). The
+       (now `Renderer::solidFirst`, above; the perf line counts its draws). The
        lean fragment program does less per pixel: the texel's place and repeat from the vertex program, the packed
        shades never unpacked (`GpuSet::luma2`, 512 x 128: the luma by texel byte), the gamma and fade one
        multiply-add. Not yet seen on the console. `wfs_nodiscard.txt` draws everything with the twin (wrong picture:
