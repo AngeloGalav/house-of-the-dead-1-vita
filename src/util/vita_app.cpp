@@ -162,8 +162,10 @@ extern "C" int __wrap_main(int argc, char* argv[])
     // the addresses in this log (callers of big allocations) are the loaded module's: this function's address against
     // its ELF symbol (arm-vita-eabi-nm build-vita/hotd | grep __wrap_main) gives the offset to subtract for addr2line
     boot("code: __wrap_main at %p", reinterpret_cast<void*>(&__wrap_main));
-    // a heartbeat: the heap in use once a second while it changes (which part of the start-up takes the memory, against
+    // bigalloc.txt there: a heartbeat: the heap in use once a second while it changes (which part of the start-up takes the memory, against
     // hotd.log's times)
+    // (only then: mallinfo walks the whole heap with malloc locked, and the game waits for it)
+    if (exists(std::string(kData) + "/bigalloc.txt"))
     sceKernelStartThread(sceKernelCreateThread("heapbeat", [](SceSize, void*) -> int {
         unsigned last = ~0u;
         for (;;) {
@@ -316,6 +318,66 @@ bool __wrap_SDL_GetWindowSize(SDL_Window*, int* w, int* h)
     if (w) *w = hotd::vita::viewW();
     if (h) *h = hotd::vita::viewH();
     return true;
+}
+
+// the pointer (the front touch screen as SDL's mouse): SDL gives it in its own window's 960 x 544, the game reads it
+// as a point of the picture (SDL_GetWindowSize above, 736 x 416): the sight was right and below of the finger, more so
+// the further from the top left corner
+bool __real_SDL_GetWindowSize(SDL_Window* window, int* w, int* h);
+static void pointerScale(float& kx, float& ky)
+{
+    static int w = 0, h = 0;
+    if (w <= 0 || h <= 0) {
+        int n = 0;
+        SDL_Window** all = SDL_GetWindows(&n);
+        if (all && n > 0) __real_SDL_GetWindowSize(all[0], &w, &h);
+        SDL_free(all);
+        if (w <= 0 || h <= 0) w = 960, h = 544;
+        SDL_Log("vita: the pointer: SDL's window %d x %d, the picture %d x %d", w, h, hotd::vita::viewW(), hotd::vita::viewH());
+    }
+    kx = float(hotd::vita::viewW()) / float(w), ky = float(hotd::vita::viewH()) / float(h);
+}
+bool __real_SDL_PollEvent(SDL_Event* e);
+bool __wrap_SDL_PollEvent(SDL_Event* e)
+{
+    if (!__real_SDL_PollEvent(e)) return false;
+    if (!e) return true;
+    float kx = 1.0f, ky = 1.0f;
+    switch (e->type) {
+    case SDL_EVENT_MOUSE_MOTION:
+        pointerScale(kx, ky);
+        e->motion.x *= kx, e->motion.y *= ky, e->motion.xrel *= kx, e->motion.yrel *= ky;
+        break;
+    case SDL_EVENT_MOUSE_BUTTON_DOWN:
+    case SDL_EVENT_MOUSE_BUTTON_UP:
+        pointerScale(kx, ky);
+        e->button.x *= kx, e->button.y *= ky;
+        break;
+    case SDL_EVENT_MOUSE_WHEEL:
+        pointerScale(kx, ky);
+        e->wheel.mouse_x *= kx, e->wheel.mouse_y *= ky;
+        break;
+    default:
+        break;
+    }
+    return true;
+}
+SDL_MouseButtonFlags __real_SDL_GetMouseState(float* x, float* y);
+SDL_MouseButtonFlags __wrap_SDL_GetMouseState(float* x, float* y)
+{
+    const SDL_MouseButtonFlags b = __real_SDL_GetMouseState(x, y);
+    float kx, ky;
+    pointerScale(kx, ky);
+    if (x) *x *= kx;
+    if (y) *y *= ky;
+    return b;
+}
+void __real_SDL_WarpMouseInWindow(SDL_Window* window, float x, float y);
+void __wrap_SDL_WarpMouseInWindow(SDL_Window* window, float x, float y)
+{
+    float kx, ky;
+    pointerScale(kx, ky);
+    __real_SDL_WarpMouseInWindow(window, x / kx, y / ky);
 }
 
 } // extern "C"

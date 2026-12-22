@@ -564,6 +564,7 @@ endif()
 if(VITA)
     include("$ENV{VITASDK}/share/vita.cmake" REQUIRED)
     set(HOTD_VITA_WRAPS main SDL_CreateWindow SDL_GetWindowSize SDL_GetWindowSizeInPixels SDL_GL_CreateContext
+        SDL_PollEvent SDL_GetMouseState SDL_WarpMouseInWindow   # (the pointer in the picture's pixels)
         SDL_GL_MakeCurrent SDL_GL_DestroyContext SDL_GL_SetAttribute SDL_GL_GetAttribute SDL_GL_SetSwapInterval
         SDL_GL_SwapWindow SDL_GL_GetProcAddress
         printf fprintf vprintf vfprintf sprintf snprintf vsprintf vsnprintf asprintf vasprintf   # (util/vita_printf.cpp)
