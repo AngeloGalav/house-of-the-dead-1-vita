@@ -1221,21 +1221,29 @@ void Renderer::vertexLayout()
 }
 
 #ifdef __vita__
-void Renderer::cutRuns(Range& r, const Mesh& m)
+const Vertex* Renderer::solidFirst(const Vertex* v, size_t n, std::vector<Vertex>& tmp, int& solid)
 {
-    // (more runs than this: one draw with discards, the draws' own cost past what the hidden-surface removal saves)
-    constexpr size_t kMaxRuns = 8;
-    r.runs.clear();
-    const size_t tris = m.vertices.size() / 3;
-    for (size_t t = 0; t < tris; ++t) {
-        uint16_t f = 0;
-        for (size_t k = 0; k < 3; ++k) f |= m.vertices[t * 3 + k].flags;
-        const int cut = (f & kChecker) || ((f & kTextured) && (f & kTranslucent)) ? 1 : 0;
-        if (!r.runs.empty() && r.runs.back()[2] == cut) r.runs.back()[1] += 3;
-        else r.runs.push_back({int(t * 3), 3, cut});
+    auto cut = [&](size_t t) {
+        const uint16_t f = uint16_t(v[t].flags | v[t + 1].flags | v[t + 2].flags);
+        return (f & kChecker) || ((f & kTextured) && (f & kTranslucent));
+    };
+    const size_t whole = n / 3 * 3;
+    size_t count = 0;
+    bool mixed = false, seen = false;
+    for (size_t t = 0; t < whole; t += 3) {
+        if (cut(t)) seen = true;
+        else count += 3, mixed |= seen;
     }
-    if (!r.runs.empty() && size_t(r.count) > tris * 3) r.runs.back()[1] += r.count - int(tris * 3);   // (a stray vertex)
-    if (r.runs.size() > kMaxRuns || (r.runs.size() == 1 && r.runs[0][2])) r.runs.clear();
+    solid = int(count);
+    if (!mixed) return v;
+    std::vector<Vertex> out;
+    out.reserve(n);
+    for (int kind = 0; kind < 2; ++kind)
+        for (size_t t = 0; t < whole; t += 3)
+            if (cut(t) == (kind == 1)) out.insert(out.end(), v + t, v + t + 3);
+    out.insert(out.end(), v + whole, v + n);
+    tmp.swap(out);
+    return tmp.data();
 }
 #endif
 
@@ -1261,12 +1269,13 @@ void Renderer::uploadModel(const StageData& stage, const Model& model)
     for (const Mesh& m : model.meshes) {
         if (m.vertices.empty()) continue;
         std::vector<Vertex> tmp;
-        gl::BufferSubData(gl::ARRAY_BUFFER, gl::GLintptr(at * sizeof(Vertex)), gl::GLsizeiptr(m.vertices.size() * sizeof(Vertex)),
-                          replPatched(g, m, tmp));
+        const Vertex* v = replPatched(g, m, tmp);
         ranges.push_back({int(at), int(m.vertices.size()), m.textureSet, m.variant, m.blend, chunk});
 #ifdef __vita__
-        cutRuns(ranges.back(), m);
+        std::vector<Vertex> sorted;
+        v = solidFirst(v, m.vertices.size(), sorted, ranges.back().solid);
 #endif
+        gl::BufferSubData(gl::ARRAY_BUFFER, gl::GLintptr(at * sizeof(Vertex)), gl::GLsizeiptr(m.vertices.size() * sizeof(Vertex)), v);
         at += m.vertices.size();
     }
     vertexLayout();
@@ -1305,9 +1314,6 @@ void Renderer::upload(const StageData& stage)
         for (const Mesh& m : model.meshes) {
             if (m.vertices.empty()) continue;
             ranges.push_back({int(total), int(m.vertices.size()), m.textureSet, m.variant, m.blend});
-#ifdef __vita__
-            cutRuns(ranges.back(), m);
-#endif
             total += m.vertices.size();
         }
     }
@@ -1327,11 +1333,18 @@ void Renderer::upload(const StageData& stage)
                 at += cm->second.size();
                 continue;
             }
+#ifdef __vita__
+            size_t k = 0;
+#endif
             for (const Mesh& m : model.meshes) {
                 if (m.vertices.empty()) continue;
                 std::vector<Vertex> tmp;
-                gl::BufferSubData(gl::ARRAY_BUFFER, gl::GLintptr(at * sizeof(Vertex)), gl::GLsizeiptr(m.vertices.size() * sizeof(Vertex)),
-                                  replPatched(g, m, tmp));
+                const Vertex* v = replPatched(g, m, tmp);
+#ifdef __vita__
+                std::vector<Vertex> sorted;
+                v = solidFirst(v, m.vertices.size(), sorted, g.models[key][k++].solid);   // (the ranges made above)
+#endif
+                gl::BufferSubData(gl::ARRAY_BUFFER, gl::GLintptr(at * sizeof(Vertex)), gl::GLsizeiptr(m.vertices.size() * sizeof(Vertex)), v);
                 at += m.vertices.size();
             }
         }
@@ -1583,7 +1596,8 @@ void Renderer::updateModel(const StageData& stage, const Model& model)
         for (const Mesh& m : model.meshes) {
             if (m.vertices.empty()) continue;
             if (k >= r->second.size() || int(m.vertices.size()) != r->second[k].count) return;
-            const Vertex* v = replPatched(g->second, m, tmp);
+            std::vector<Vertex> sorted;
+            const Vertex* v = solidFirst(replPatched(g->second, m, tmp), m.vertices.size(), sorted, r->second[k].solid);
             all.insert(all.end(), v, v + m.vertices.size());
             ++k;
         }
@@ -1810,6 +1824,19 @@ void Renderer::draw(const std::vector<DrawItem>& items, const Camera& cam, int w
     }
     bool keyedRange = false;
     int activeUnit = 0;
+#ifdef __vita__
+    // vita: blending only where a picture needs it. vitaGL builds the blend into the fragment program, and the GPU's
+    // hidden-surface removal leaves blended draws alone: with it on for the whole world (alpha 1 or not) every hidden
+    // polygon was shaded in full
+    bool blending = true;
+    auto setBlend = [&](bool on) {
+        if (on == blending) return;
+        if (on) gl::Enable(gl::BLEND);
+        else gl::Disable(gl::BLEND);
+        blending = on;
+        ++stateCalls;
+    };
+#endif
     auto bindTex = [&](int unit, gl::GLenum target, gl::GLuint tex) {
         if (unitKnown[unit] && unitTex[unit] == tex) return;
         if (activeUnit != unit) {
@@ -1880,6 +1907,11 @@ void Renderer::draw(const std::vector<DrawItem>& items, const Camera& cam, int w
     }
     gl::DepthMask(pass <= 1 && !shadeAfterPre ? gl::TRUE_ : gl::FALSE_);
     set1i(kClampUV, uClampUV_, pass == 0 ? 1 : 0);
+#ifdef __vita__
+    // vita: the opaque pass in two sweeps, every item's solid polygons (Range::solid) and then the ones with see-through
+    // texels: a discard among them makes the GPU settle what it has so far, tile by tile
+    for (int sweep = pass == 1 ? 0 : 1; sweep < 2; ++sweep)
+#endif
     for (size_t io = 0; io < items.size(); ++io) {
         const size_t ii = sortVertex && pass <= 1 ? order_[io] : io;
         const DrawItem& it = items[ii];
@@ -1900,6 +1932,14 @@ void Renderer::draw(const std::vector<DrawItem>& items, const Camera& cam, int w
             boundSet = -1;
         }
         const std::vector<Range>& itemRanges = *resolved_[ii].ranges;
+#ifdef __vita__
+        if (pass == 1) {   // (nothing of it in this sweep: its uniforms not sent)
+            const bool arcade = it.stage->source == Source::Arcade;
+            bool some = false;
+            for (const Range& rg : itemRanges) some = some || (sweep == 0 ? arcade && rg.solid > 0 : !arcade || rg.solid < rg.count);
+            if (!some) continue;
+        }
+#endif
         // (the item's uniforms only when one of its ranges is drawn in this pass, as before: they were sent and then
         // nothing drawn, which left the same state for the next item)
         set3f(kOffset, uOffset_, it.placement->pos);
@@ -2030,21 +2070,25 @@ void Renderer::draw(const std::vector<DrawItem>& items, const Camera& cam, int w
                 set3f(kM2Light, uM2Light_, lv);
             }
 #ifdef __vita__
-            // the runs without see-through texels with the world program's twin without discards (Range::runs)
+            // the solid polygons with the world program's twin without discards (Range::solid)
             if (set >= 0 && set < int(g.sets.size()) && g.sets[size_t(set)].shading == Shading::Model2Indexed) {
-                if (rg.runs.empty()) {
-                    hotd::vita::worldDraw(hotd::vita::kWorldArcadeCut);
-                    gl::DrawArrays(gl::TRIANGLES, rg.first, rg.count);
+                setBlend(false);   // (the arcade branch of the world program always writes alpha 1)
+                const bool solidNow = pass != 1 || sweep == 0, cutNow = pass != 1 || sweep == 1;
+                if (solidNow && rg.solid > 0) {
+                    hotd::vita::worldDraw(hotd::vita::kWorldArcadeOpaque);
+                    gl::DrawArrays(gl::TRIANGLES, rg.first, rg.solid);
                     ++drawCalls;
                 }
-                for (const std::array<int, 3>& run : rg.runs) {
-                    hotd::vita::worldDraw(run[2] ? hotd::vita::kWorldArcadeCut : hotd::vita::kWorldArcadeOpaque);
-                    gl::DrawArrays(gl::TRIANGLES, rg.first + run[0], run[1]);
+                if (cutNow && rg.solid < rg.count) {
+                    hotd::vita::worldDraw(hotd::vita::kWorldArcadeCut);
+                    gl::DrawArrays(gl::TRIANGLES, rg.first + rg.solid, rg.count - rg.solid);
                     ++drawCalls;
                 }
                 hotd::vita::worldDraw(hotd::vita::kWorldOther);
                 continue;
             }
+            if (pass == 1 && sweep == 0) continue;
+            setBlend(pass != 1 || it.fade < 1.0f);   // (PC: alpha 1 in the opaque pass)
 #endif
             gl::DrawArrays(gl::TRIANGLES, rg.first, rg.count);
             ++drawCalls;

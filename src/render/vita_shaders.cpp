@@ -532,8 +532,8 @@ const char* kWorldFs = CG_HELPERS
 // over a polygon (the light, the flags, the colour table rows, the texture's place in the atlas and its repeat; arcade
 // back faces dropped there, every vertex of a polygon has the polygon's normal), so the fragment program has floats and
 // five texture reads. It keeps the arcade's nearest shade, the luma and colour tables, the simple light, the gamma and
-// the fade; it leaves out Model 2's light table and specular, the filter, the colour ramp, the grey / sepia look and
-// Rainbow Blood.
+// the fade; it leaves out the filter, the colour ramp, the grey / sepia look and
+// Rainbow Blood. (2026-12-22: Model 2's light table and specular are in, worked out in the vertex program.)
 // Per pixel, for a textured arcade polygon: the texel's place (the repeat or mirror as one period from the vertex
 // program), the packed byte of two shades, then uLuma2 (Renderer's GpuSet::luma2, 512 x 128: x the byte x 2 + which
 // half, y the luma curve) gives the shade's luma and whether it is the see-through 15, so the shade is never unpacked
@@ -542,7 +542,9 @@ const char* kWorldFs = CG_HELPERS
 // kWorldVs with these extra uniforms, and this end in place of its outputs (leanWorldVs below)
 const char* kWorldLeanVsUniforms =
     "    uniform float uLighting, uniform float3 uLightDir, uniform float uAmbient, uniform float uCull,\n"
-    "    uniform float uPcCullSign, uniform float4 uAtlasV, uniform float4 uAtlasInvV,\n";
+    "    uniform float uPcCullSign, uniform float4 uAtlasV, uniform float4 uAtlasInvV,\n"
+    "    uniform float uM2Known, uniform float3 uM2Light, uniform float4 uM2Diffuse[8], uniform float4 uM2Ambient[8],\n"
+    "    uniform float4 uM2SpecScale[8], uniform float4 uM2SpecCtl[8], uniform float3 uCamFwd,\n";
 const char* kWorldLeanVsTail =
     "    oPos = pos;\n"
     "    float nn = dot(nrm, nrm);\n"
@@ -550,6 +552,27 @@ const char* kWorldLeanVsTail =
     "    float facing = dot(nrm, world - uCamPos);\n"
     "    bool cull = uCull > 0.5 && (fl & 32) == 0 && (m2 ? facing : uPcCullSign * facing) < 0.0;\n"
     "    if (cull && m2) oPos = float4(0.0, 0.0, -2.0, 1.0);\n"
+    // Model 2's light table (MAME geo_parse_*, as kWorldFs has it per pixel): every vertex of a polygon has the
+    // polygon's normal, so it is the same here. Without it the sky's faces, all 255 in the arcade, were each lit by
+    // their direction: the dome showed as a box
+    "    float luma = 255.0 * lf;\n"
+    "    if (m2 && uM2Known > 0.5 && uLighting > 0.5) {\n"
+    "        int pi = (fl >> 8) & 31;\n"
+    "        int pq = pi >> 2, pr = pi & 3;\n"
+    "        float4 pick = float4(pr == 0 ? 1.0 : 0.0, pr == 1 ? 1.0 : 0.0, pr == 2 ? 1.0 : 0.0, pr == 3 ? 1.0 : 0.0);\n"
+    "        float dotl = dot(nrm, uM2Light);\n"
+    "        float l = dotl * facing < 0.0 ? 0.0 : abs(dotl);\n"
+    "        float spec = 0.0;\n"
+    "        int ctl = ri(dot(uM2SpecCtl[pq], pick));\n"
+    "        if (ctl != 0) {\n"
+    "            spec = max(dot(2.0 * dotl * nrm - uM2Light, uCamFwd), 0.0);\n"
+    "            if ((ctl >> 1) != 0) spec *= spec;\n"
+    "            if ((ctl >> 2) != 0) spec *= spec;\n"
+    "            if (((ctl + 1) >> 3) != 0) spec *= spec;\n"
+    "            spec *= dot(uM2SpecScale[pq], pick);\n"
+    "        }\n"
+    "        luma = floor(clamp(l * dot(uM2Diffuse[pq], pick) + dot(uM2Ambient[pq], pick) + spec, 0.0, 255.0));\n"
+    "    }\n"
     "    int4 rect = int4(ri(aRect.x), ri(aRect.y), ri(aRect.z), ri(aRect.w));\n"
     "    float lay = m2 ? float(ri(aFlagsLayer.y) & 1) : aFlagsLayer.y;\n"
     "    float2 sz = float2(rect.zw);\n"
@@ -560,13 +583,14 @@ const char* kWorldLeanVsTail =
     "    float ty = floor((lay + 0.5) / cols);\n"
     "    float2 tile = float2((lay - ty * cols) * uAtlasV.x, ty * uAtlasV.y);\n"
     "    bool textured = (fl & 1) != 0;\n"
-    "    float b0 = floor(floor(255.0 * lf) / 4.0);\n"
+    "    float b0 = floor(floor(luma) / 4.0);\n"
+    // (the light + 0.01: a whole number times the shade's luma must not fall under it by the interpolation's rounding)
     "    vUvFl = float4(aUV + uUVScroll, period);\n"
     "    vRect = float4(1.0 / max(period, float2(1.0)), sz);\n"
     "    vColor = float4((floor(col.r + 0.5) + 0.5) / 96.0, (32.0 + floor(col.g + 0.5) + 0.5) / 96.0,\n"
     "                    (64.0 + floor(col.b + 0.5) + 0.5) / 96.0, (floor(col.w + 0.5) + 0.5) / 128.0);\n"
     "    vWorldLod = float4(m2 ? (tile + float2(0.0, sheetOff.y) + 0.5) * uAtlasInvV.xy : tile * uAtlasInvV.xy, sheetOff.x,\n"
-    "                       textured ? lf * (255.0 / 256.0) : (b0 + 0.5) / 256.0);\n"
+    "                       textured ? (luma + 0.01) / 256.0 : (b0 + 0.5) / 256.0);\n"
     "    vNrmPal = float4(textured ? 1.0 : 0.0, (fl & 8) != 0 ? 1.0 : 0.0, (fl & 16) != 0 ? 1.0 : 0.0,\n"
     "                     (fl & 64) != 0 ? 127.0 / 255.0 : 1.0);\n"
     "    vRainW = float4(col.rgb / 255.0, cull && !m2 ? 1.0 : 0.0);\n"

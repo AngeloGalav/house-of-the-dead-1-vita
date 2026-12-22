@@ -158,10 +158,10 @@ private:
         bool blend;
         int chunk = 0;   // 0 the stage's buffer, n chunks[n - 1]
 #ifdef __vita__
-        // vita: the range as runs of whole triangles in its order, {first (from the range's), count, needs discards}
-        // (an arcade polygon with see-through shade 15 or the checker: the rest draw with the world program's twin
-        // without discards, render/vita_shaders.h opaqueTwin); empty: all of it with discards
-        std::vector<std::array<int, 3>> runs;
+        // vita: the first `solid` vertices are the arcade polygons without see-through texels (Renderer::solidFirst):
+        // drawn before every item's others, with the world program's twin without discards (render/vita_shaders.h
+        // opaqueTwin)
+        int solid = 0;
 #endif
     };
     struct GpuSet {
@@ -193,7 +193,9 @@ private:
     // per-pixel depth)
     static void sortKeysOf(const Mesh& m, size_t count, std::vector<float>& out);
 #ifdef __vita__
-    static void cutRuns(Range& r, const Mesh& m);   // Range::runs from the mesh's triangles
+    // the mesh's vertices for the buffer, the solid triangles first (the order kept within each kind); solid: how many
+    // vertices those are. The coplanar layers are told apart by their depth bias (markCoplanarLayers), not this order
+    static const Vertex* solidFirst(const Vertex* v, size_t n, std::vector<Vertex>& tmp, int& solid);
 #endif
     std::map<const StageData*, GpuStage> stages_;
     struct Resolved { const GpuStage* g = nullptr; const std::vector<Range>* ranges = nullptr; };
