@@ -19,14 +19,16 @@ inline uint16_t rd16(const uint8_t* p, uint32_t off) { return uint16_t(p[off] | 
 // side pictures in one pass (each cell's pixels go to the picture of its side, as three separate passes did).
 // out[n]: the pictures (kWidth x kHeight x 4, cleared here); side null: everything into out[0]; want >= 0: only the
 // cells of that side, into out[0]; want -1: every cell into out[its side] (sides 0..count-1). any[n]: drawn into out[n]
+// lines y0 .. y1 - 1 alone are cleared and drawn (Arcade2D::keep; the others composed whole)
 void composeInto(const uint8_t* tileRam, const uint8_t* charRam, const uint8_t* palette, bool high, const uint8_t* side,
-                 int want, std::vector<uint8_t>* const* out, bool* any, int count)
+                 int want, std::vector<uint8_t>* const* out, bool* any, int count, int y0 = 0, int y1 = Arcade2D::kHeight)
 {
     constexpr int kWidth = Arcade2D::kWidth, kHeight = Arcade2D::kHeight;
     uint8_t* px[3] = {};
     for (int n = 0; n < count; ++n) {
-        out[n]->assign(size_t(kWidth) * kHeight * 4, 0);
+        out[n]->resize(size_t(kWidth) * kHeight * 4);
         px[n] = out[n]->data();
+        std::memset(px[n] + size_t(y0) * kWidth * 4, 0, size_t(y1 - y0) * kWidth * 4);
         any[n] = false;
     }
     // MAME's output: the colour table (taken as linear here), then its gamma max(v - 64, 0) x 255 / 191;
@@ -50,7 +52,7 @@ void composeInto(const uint8_t* tileRam, const uint8_t* charRam, const uint8_t* 
         const uint32_t map = uint32_t(layer) * 0x2000, mask = layer < 2 ? 0xC000u : 0xD000u;
         const bool window = layer & 1;
         const uint8_t* const sideLayer = side ? side + uint32_t(layer) * 4096 : nullptr;
-        for (int sy = 0; sy < kHeight; ++sy) {
+        for (int sy = y0; sy < y1; ++sy) {
             const int ty = (sy + (vs & 0x1FF)) & 511;
             const uint32_t maskLine = mask + uint32_t(sy) * 8;
             const uint32_t cellRow = uint32_t(ty >> 3) * 64, charRow = uint32_t(ty & 7) * 4;
@@ -119,82 +121,106 @@ void composeInto(const uint8_t* tileRam, const uint8_t* charRam, const uint8_t* 
 }
 } // namespace
 
-#ifdef __vita__
-// vita (docs/vita.md): the last picture of each pass (high or not, no sides) and what it was made from: the HUD composes
-// both every frame (~10 ms each on a console), its memory mostly unchanged since the last
-struct ComposeMemo {
-    bool valid = false, any = false;
-    int black = -1;
-    std::vector<uint8_t> tiles, chars, pal, rgba;
+namespace {
+struct Hash {
+    // two 32-bit lanes in turn (every step one to one: a single changed word always changes it), 64-bit products being
+    // slow on the Vita's 32-bit CPU
+    uint32_t a = 0x9E3779B9u, b = 0x7F4A7C15u;
+    void word(uint32_t w)
+    {
+        const uint32_t t = a + w * 0x85EBCA77u;
+        a = b, b = ((t << 13) | (t >> 19)) * 0x9E3779B1u;
+    }
+    uint64_t value() const { return uint64_t(a) << 32 | b; }
+    void bytes(const uint8_t* p, size_t n)   // (n a multiple of 4)
+    {
+        for (size_t i = 0; i < n; i += 4) {
+            uint32_t w;
+            std::memcpy(&w, p + i, 4);
+            word(w);
+        }
+    }
 };
-ComposeMemo gMemo[2];
-constexpr size_t kMemoTiles = 0x10000, kMemoChars = 0x4000 * 32, kMemoPal = 256 * 16 * 2;
-bool memoSame(const ComposeMemo& m, const uint8_t* t, const uint8_t* c, const uint8_t* p)
+} // namespace
+
+const Arcade2D::Kept& Arcade2D::keep(const uint8_t* tileRam, const uint8_t* charRam, const uint8_t* palette, bool high,
+                                     const uint8_t* side)
 {
-    return m.valid && m.black == blackLevel() && !std::memcmp(m.tiles.data(), t, kMemoTiles) &&
-           !std::memcmp(m.pal.data(), p, kMemoPal) && !std::memcmp(m.chars.data(), c, kMemoChars);
+    static Kept all[4];
+    static uint32_t stamp = 0;
+    Kept& k = all[(high ? 1 : 0) + (side ? 2 : 0)];
+    const int count = side ? 3 : 1;
+    uint64_t palHash[256];
+    bool palKnown[256] = {};
+    const uint16_t pri = high ? 0x8000 : 0;
+    std::vector<uint8_t>* out[3] = {&k.pic[0].rgba, &k.pic[1].rgba, &k.pic[2].rgba};
+    for (int b = 0; b < kBands; ++b) {
+        // what the band's lines are made from: the scroll registers, the cells of its map rows, their sides, tiles and
+        // palettes, the window masks, Black Level
+        Hash h;
+        h.word(uint32_t(blackLevel()));
+        for (uint32_t layer = 0; layer < 4; ++layer) {
+            const uint16_t hs = rd16(tileRam, 0xA000 + 2 * layer), vs = rd16(tileRam, 0xA008 + 2 * layer);
+            h.word(uint32_t(hs) | uint32_t(vs) << 16);
+            if (vs & 0x8000)
+                continue;
+            h.bytes(tileRam + (layer < 2 ? 0xC000u : 0xD000u) + uint32_t(b) * 64, 64);
+            const uint32_t first = uint32_t(b * 8) + (vs & 0x1FFu);
+            for (uint32_t r = 0; r < ((first & 7) ? 2u : 1u); ++r) {
+                const uint32_t row = ((first >> 3) + r) & 63;
+                const uint8_t* const cells = tileRam + layer * 0x2000 + row * 0x80;
+                h.bytes(cells, 0x80);
+                if (side)
+                    h.bytes(side + layer * 4096 + row * 64, 64);
+                uint32_t last = ~0u;
+                for (uint32_t c = 0; c < 64; ++c) {
+                    const uint16_t cell = rd16(cells, c * 2);
+                    if ((cell & 0x8000) != pri || cell == last)
+                        continue;
+                    last = cell;
+                    h.bytes(charRam + uint32_t(cell & 0x3FFF) * 32, 32);
+                    const uint32_t colour = (cell >> 7) & 0xFF;
+                    if (!palKnown[colour]) {
+                        Hash ph;
+                        ph.bytes(palette + colour * 32, 32);
+                        palHash[colour] = ph.value(), palKnown[colour] = true;
+                    }
+                    h.word(uint32_t(palHash[colour])), h.word(uint32_t(palHash[colour] >> 32));
+                }
+            }
+        }
+        if (k.valid && k.hash[b] == h.value())
+            continue;
+        k.hash[b] = h.value();
+        bool any[3] = {};
+        composeInto(tileRam, charRam, palette, high, side, side ? -1 : 0, out, any, count, b * 8, b * 8 + 8);
+        ++stamp;
+        for (int n = 0; n < count; ++n)
+            k.pic[n].bandAny[b] = any[n], k.pic[n].stamp[b] = stamp;
+    }
+    k.valid = true;
+    for (int n = 0; n < count; ++n) {
+        k.pic[n].any = false;
+        for (int b = 0; b < kBands; ++b)
+            k.pic[n].any |= k.pic[n].bandAny[b];
+    }
+    return k;
 }
-void memoKeep(ComposeMemo& m, const uint8_t* t, const uint8_t* c, const uint8_t* p)
-{
-    m.tiles.assign(t, t + kMemoTiles);
-    m.chars.assign(c, c + kMemoChars);
-    m.pal.assign(p, p + kMemoPal);
-    m.black = blackLevel();
-    m.valid = true;
-}
-// composeSides' (the widescreen HUD's three pictures), with the cells' sides (a byte a cell, four layers)
-struct SidesMemo {
-    ComposeMemo in;
-    std::vector<uint8_t> side, rgba[3];
-    bool any[3] = {};
-};
-SidesMemo gSidesMemo[2];
-constexpr size_t kMemoSide = 4 * 4096;
-#endif
 
 bool Arcade2D::compose(const uint8_t* tileRam, const uint8_t* charRam, const uint8_t* palette, bool high,
                        std::vector<uint8_t>& rgba, const uint8_t* side, int want)
 {
-#ifdef __vita__
-    ComposeMemo* memo = side ? nullptr : &gMemo[high ? 1 : 0];
-    if (memo && memoSame(*memo, tileRam, charRam, palette)) {
-        rgba = memo->rgba;
-        return memo->any;
-    }
-#endif
     std::vector<uint8_t>* out[1] = {&rgba};
     bool any[1] = {false};
     composeInto(tileRam, charRam, palette, high, side, side ? want : 0, out, any, 1);
-#ifdef __vita__
-    if (memo) {
-        memoKeep(*memo, tileRam, charRam, palette);
-        memo->rgba = rgba;
-        memo->any = any[0];
-    }
-#endif
     return any[0];
 }
 
 void Arcade2D::composeSides(const uint8_t* tileRam, const uint8_t* charRam, const uint8_t* palette, bool high,
                             const uint8_t* side, std::vector<uint8_t> (&rgba)[3], bool (&any)[3])
 {
-#ifdef __vita__
-    SidesMemo& memo = gSidesMemo[high ? 1 : 0];
-    if (memoSame(memo.in, tileRam, charRam, palette) && memo.side.size() == kMemoSide &&
-        !std::memcmp(memo.side.data(), side, kMemoSide)) {
-        for (int n = 0; n < 3; ++n)
-            rgba[n] = memo.rgba[n], any[n] = memo.any[n];
-        return;
-    }
-#endif
     std::vector<uint8_t>* out[3] = {&rgba[0], &rgba[1], &rgba[2]};
     composeInto(tileRam, charRam, palette, high, side, -1, out, any, 3);
-#ifdef __vita__
-    memoKeep(memo.in, tileRam, charRam, palette);
-    memo.side.assign(side, side + kMemoSide);
-    for (int n = 0; n < 3; ++n)
-        memo.rgba[n] = rgba[n], memo.any[n] = any[n];
-#endif
 }
 
 } // namespace hotd::assets

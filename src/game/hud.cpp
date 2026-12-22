@@ -187,6 +187,10 @@ bool Hud::drawArcadePass(const Runtime& rt, int ww, int wh, bool high, bool comp
     if (!composed)
         tiles = withoutP2Notice(rt, tiles);
     tiles = codenameTiles(rt, spanishCut(rt, tiles));   // (spanish3: the Spanish PC pictures' sprites out, composeEs draws them; Boss Names)
+#ifdef __vita__
+    if (!composed && keptOk(rt, ww, wh))
+        return drawKept(rt, tiles, ww, wh, high, nullptr);
+#endif
     if (wide == kWideCard || wide == kWidePicture) {
         // wide2d (wideScreen): bottom to top as the layers' order (3, 2, 1, 0): layers 3 / 2 (the card, the picture)
         // extended to wideW; a card's layer 1 (the film's scratches) stretched across it; the rest as it is
@@ -232,6 +236,91 @@ bool Hud::drawArcadePass(const Runtime& rt, int ww, int wh, bool high, bool comp
         }
     return any;
 }
+
+#ifdef __vita__
+// the arcade 2D layer as the game draws it, nothing painted into its pictures afterwards (the Spanish PC pictures, the
+// see-through hit marks, Rainbow Blood) and nobody reading rgba_ after it (endingCard); after spanishCut (esCuts_)
+bool Hud::keptOk(const Runtime& rt, int ww, int wh) const
+{
+    port::Mem& mem = rt.mem;
+    int wideW = 0;
+    return esCuts_.empty() && !rainbowBloodSettings().on && wideScreen(rt, ww, wh, wideW) == kWideNone &&
+           !(mem.at<int16_t>(G::game_mode) == 4 && mem.u32(G::game_submode) == 8) &&
+           !(translucentMarks && std::any_of(rt.cellHud.begin(), rt.cellHud.end(), [](uint8_t k) { return k == 2; }));
+}
+
+// clear: the frame cleared to it first (drawUnder), only when there is something to draw. false: nothing drawn
+bool Hud::drawKept(const Runtime& rt, const uint8_t* tiles, int ww, int wh, bool high, const float* clear)
+{
+    using assets::Arcade2D;
+    constexpr int W = Arcade2D::kWidth, H = Arcade2D::kHeight, kLines = H / kStrips, kStripBands = kLines / 8;
+    port::Mem& mem = rt.mem;
+    const bool sides = anchorEdges && !rt.clear.active &&
+                       std::any_of(rt.cellSide.begin(), rt.cellSide.end(), [](uint8_t s) { return s != 0; });
+    const uint64_t t0 = vitaperf::nowUs();
+    const Arcade2D::Kept& k = Arcade2D::keep(tiles, mem.ptr(kCharRam), mem.ptr(kPalShadow), high,
+                                             sides ? rt.cellSide.data() : nullptr);
+    vitaperf::add(vitaperf::HudCells, vitaperf::nowUs() - t0);
+    const int count = sides ? 3 : 1;
+    bool any = false;
+    for (int s = 0; s < count; ++s)
+        any |= k.pic[s].any;
+    if (!any)
+        return false;
+    gl::Viewport(0, 0, ww, wh);
+    if (clear) {
+        gl::ClearColor(clear[0], clear[1], clear[2], 1.0f);
+        gl::Clear(gl::COLOR_BUFFER_BIT | gl::DEPTH_BUFFER_BIT);
+    }
+    gl::Disable(gl::DEPTH_TEST);
+    gl::Enable(gl::BLEND);
+    gl::BlendFunc(gl::SRC_ALPHA, gl::ONE_MINUS_SRC_ALPHA);
+    gl::UseProgram(program_);
+    gl::ActiveTexture(gl::TEXTURE0);
+    gl::BindVertexArray(vao_);
+    const float scale = float(wh) / float(H), pw = float(W) * scale, edge = leftEdge(W, H, ww, wh);
+    for (int s = 0; s < count; ++s) {
+        const Arcade2D::Kept::Pic& pic = k.pic[s];
+        if (!pic.any)
+            continue;
+        const float x0 = float(ww) / 2.0f - pw / 2.0f + (s == 0 ? 0.0f : s == 1 ? -edge : edge);
+        for (int n = 0; n < kStrips; ++n) {
+            const int b0 = n * kStripBands, b1 = b0 + kStripBands;
+            if (std::none_of(pic.bandAny + b0, pic.bandAny + b1, [](bool on) { return on; }))
+                continue;
+            const int y0 = n * kLines, y1 = y0 + kLines, t0y = std::max(0, y0 - 1), t1y = std::min(H, y1 + 1);
+            const uint32_t stamp = *std::max_element(pic.stamp + std::max(0, b0 - 1),
+                                                     pic.stamp + std::min(int(Arcade2D::kBands), b1 + 1));
+            StripTex& t = strips_[high ? 1 : 0][s][n];
+            if (!t.tex)
+                gl::GenTextures(1, &t.tex);
+            gl::BindTexture(gl::TEXTURE_2D, t.tex);
+            if (t.stamp != stamp) {
+                const uint64_t u0 = vitaperf::nowUs();
+                gl::PixelStorei(gl::UNPACK_ALIGNMENT, 1);
+                gl::TexImage2D(gl::TEXTURE_2D, 0, gl::RGBA8, W, t1y - t0y, 0, gl::RGBA, gl::UNSIGNED_BYTE,
+                               pic.rgba.data() + size_t(t0y) * W * 4);
+                t.stamp = stamp;
+                vitaperf::add(vitaperf::HudSend, vitaperf::nowUs() - u0);
+            }
+            gl::TexParameteri(gl::TEXTURE_2D, gl::TEXTURE_MIN_FILTER, gl::LINEAR);
+            gl::TexParameteri(gl::TEXTURE_2D, gl::TEXTURE_MAG_FILTER, scale >= 2.0f ? gl::NEAREST : gl::LINEAR);
+            gl::TexParameteri(gl::TEXTURE_2D, gl::TEXTURE_WRAP_S, gl::CLAMP_TO_EDGE);
+            gl::TexParameteri(gl::TEXTURE_2D, gl::TEXTURE_WRAP_T, gl::CLAMP_TO_EDGE);
+            const float th = float(t1y - t0y);
+            gl::Uniform4f(uRect_, -1.0f + 2.0f * x0 / float(ww), 1.0f - 2.0f * float(y1) / float(H), 2.0f * pw / float(ww),
+                          2.0f * float(y1 - y0) / float(H));
+            gl::Uniform4f(uUV_, 0.0f, 1.0f, float(y1 - t0y) / th, float(y0 - t0y) / th);
+            gl::DrawArrays(gl::TRIANGLE_STRIP, 0, 4);
+        }
+    }
+    gl::BindVertexArray(0);
+    gl::Uniform4f(uUV_, 0.0f, 1.0f, 1.0f, 0.0f);
+    gl::Disable(gl::BLEND);
+    gl::Enable(gl::DEPTH_TEST);
+    return true;
+}
+#endif
 
 // rainbow2 (Rainbow Blood, user 2026-11-03: the rainbow on all the blood, and the HUD option): the arcade layer's hit
 // marks (Runtime::cellHud 2: sprites 0x28..0x2D, the stippled blood splashes over the play area when a player is hit)
@@ -802,8 +891,14 @@ bool Hud::drawUnder(const Runtime& rt, int ww, int wh, const float clear[3])
     if (rt.pcModels || !mem.mapped(kTileRam) || !mem.mapped(kCharRam))
         return false;   // PC: Runtime::pcCells carries no priority (all over the 3D)
     subHide_ = pauseSelection < 0 && !noText && lang::active() && !subLines(rt).empty();   // (lang: as draw() will)
-    const bool composed = composeEs(rt, codenameTiles(rt, spanishCut(rt, withoutP2Notice(rt, clean || noText || subHide_ ? filteredTiles(rt) : mem.ptr(kTileRam)))),
-                                    false, 0xFu, rgba_);   // (spanish3)
+    const uint8_t* const tiles = codenameTiles(rt, spanishCut(rt, withoutP2Notice(rt, clean || noText || subHide_ ? filteredTiles(rt) : mem.ptr(kTileRam))));
+#ifdef __vita__
+    if (keptOk(rt, ww, wh)) {
+        subHide_ = false;
+        return drawKept(rt, tiles, ww, wh, false, clear);
+    }
+#endif
+    const bool composed = composeEs(rt, tiles, false, 0xFu, rgba_);   // (spanish3)
     subHide_ = false;
     if (!composed)
         return false;
@@ -820,6 +915,8 @@ bool Hud::drawUnder(const Runtime& rt, int ww, int wh, const float clear[3])
 // wide 3 shows the middle wideW pixels of a picture wider than that (tileExtend)
 void Hud::upload(const std::vector<uint8_t>& rgba, int W, int H, int ww, int wh, float dx, bool fit, int wide, int wideW)
 {
+    if (W <= 0 || H <= 0 || rgba.size() < size_t(W) * size_t(H) * 4)
+        return;
 #ifdef __vita__
     // vita (docs/vita.md): the frame's uploads in order, each with a texture of its own: a picture the same as the one
     // sent in its place the frame before is not sent again (the HUD sent two or three whole pictures a frame, ~1.5 MB,
@@ -831,12 +928,14 @@ void Hud::upload(const std::vector<uint8_t>& rgba, int W, int H, int ww, int wh,
     const size_t bytes = size_t(W) * size_t(H) * 4;
     const unsigned tex = slot.tex;
     gl::BindTexture(gl::TEXTURE_2D, tex);
-    if (n == kUploadSlots - 1 || slot.w != W || slot.h != H || rgba.size() < bytes || slot.px.size() != bytes ||
+    // (sent whole: vitaGL's glTexSubImage2D on a texture drawn in the last frames first copies all of it, read back from
+    // the GPU's memory, which the CPU reads uncached)
+    if (n == kUploadSlots - 1 || slot.w != W || slot.h != H || slot.px.size() != bytes ||
         std::memcmp(slot.px.data(), rgba.data(), bytes) != 0) {
         gl::PixelStorei(gl::UNPACK_ALIGNMENT, 1);
         gl::TexImage2D(gl::TEXTURE_2D, 0, gl::RGBA8, W, H, 0, gl::RGBA, gl::UNSIGNED_BYTE, rgba.data());
         slot.w = W, slot.h = H;
-        if (n < kUploadSlots - 1 && rgba.size() >= bytes)
+        if (n < kUploadSlots - 1)
             slot.px.assign(rgba.begin(), rgba.begin() + std::ptrdiff_t(bytes));
         else
             slot.px.clear();

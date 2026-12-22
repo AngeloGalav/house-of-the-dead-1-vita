@@ -25,6 +25,7 @@
 #include <vitashark.h>
 
 #include <algorithm>
+#include <array>
 #include <cstdint>
 #include <malloc.h>
 #include <cstdio>
@@ -64,6 +65,8 @@ struct Program {
     GLint frag = -1, atlas = -1, atlasInv = -1, viewport = -1, atlasV = -1, atlasInvV = -1;
     uint32_t gen = 0;                       // which link (vitaGL's uniforms are made again at each)
     GLuint twin = 0;                        // the lean world program's twin without discards (opaqueTwin), 0 none
+    std::array<std::array<float, 4>, 6> own{};   // this layer's uniforms as last sent (beforeDraw)
+    std::array<bool, 6> ownSent{};
     std::map<std::string, GLint> handles;   // uniform name -> the location handed to the game
     std::vector<std::vector<uint8_t>> gxp;  // its programs as linked (the game deletes its shaders after the link)
 };
@@ -74,6 +77,7 @@ hotd::vita::WorldDraw gWorldDraw = hotd::vita::kWorldOther;   // hotd::vita::wor
 // SELECT + L on the console cycles it (to compare in the same place): 0 the twin for the opaque runs, 1 never (every
 // world draw with discards), 2 for every arcade draw (a measure: see-through texels drawn)
 int gTwinMode = 0;
+bool gSteady30 = false;   // SELECT + R: at most a picture every two refreshes (30 fps), to compare with the free rate
 uint32_t gLinks = 0;
 
 // the uniform locations the game gets: small numbers of our own. vitaGL's are pointers to its uniform records, which a
@@ -269,6 +273,7 @@ void vLinkProgram(GLuint p)
     pr.gxp.clear();
     for (GLuint sh : pr.shaders) pr.gxp.push_back(gShaders[sh].gxp);
     pr.gen = ++gLinks;
+    pr.ownSent = {};
     pr.frag = glGetUniformLocation(p, "vglFrag");
     pr.atlas = glGetUniformLocation(p, "vglAtlas");
     pr.atlasInv = glGetUniformLocation(p, "vglAtlasInv");
@@ -702,6 +707,7 @@ void noteBigUp(const char* what, int w, int h, uint64_t bytes)
 }
 uint64_t gSlotUs[hotd::vitaperf::kSlots] = {};
 std::atomic<uint32_t> gCounts[hotd::vitaperf::kCounters];
+std::atomic<uint64_t> gSndMixUs{0}, gSndBoardUs{0}, gSndWaitUs{0}, gSndFrames{0}, gSndCalls{0}, gSndWorstUs{0};
 
 void bigTexture(const char* what, GLsizei w, GLsizei h, GLint internal)
 {
@@ -820,7 +826,7 @@ void beforeDraw(GLuint prog, GLint first, GLsizei count)
 {
     auto it = gPrograms.find(prog);
     if (it == gPrograms.end()) return;
-    const Program& p = it->second;
+    Program& p = it->second;
     if (p.vid) {
         const GLsizei need = first + count;
         if (!gVidBuf || need > gVidCount) {
@@ -837,24 +843,31 @@ void beforeDraw(GLuint prog, GLint first, GLsizei count)
         glEnableVertexAttribArray(kVidAttrib);
         glBindBuffer(GL_ARRAY_BUFFER, gArrayBuffer);
     }
+    // (sent only when they changed: any uniform set makes vitaGL send the program's whole uniform block again)
+    auto put4 = [&p](int slot, GLint loc, float x, float y, float z, float w) {
+        const std::array<float, 4> v{x, y, z, w};
+        if (p.ownSent[size_t(slot)] && p.own[size_t(slot)] == v) return;
+        p.own[size_t(slot)] = v, p.ownSent[size_t(slot)] = true;
+        glUniform4f(loc, x, y, z, w);
+    };
     if (p.frag != -1 && p.frag != 0) {
         // GL's gl_FragCoord.y from GXM's row: the screen counts from its top; vitaGL draws a framebuffer object
         // turned over (GL's row 0 is its first row), so there WPOS is GL's already
         const float hgt = gFbo ? float(gFboHeight.count(gFbo) ? gFboHeight[gFbo] : 544) : gSceneFbo ? float(hotd::vita::viewH()) : 544.0f;
-        if (gFbo || gSceneFbo) glUniform4f(p.frag, 1.0f, 0.0f, hgt, 0.0f);
-        else glUniform4f(p.frag, -1.0f, hgt, hgt, 0.0f);
+        if (gFbo || gSceneFbo) put4(0, p.frag, 1.0f, 0.0f, hgt, 0.0f);
+        else put4(0, p.frag, -1.0f, hgt, hgt, 0.0f);
     }
     if (p.viewport != -1 && p.viewport != 0)
-        glUniform4f(p.viewport, float(gViewport[0]), float(gViewport[1]), float(gViewport[2]), float(gViewport[3]));
+        put4(1, p.viewport, float(gViewport[0]), float(gViewport[1]), float(gViewport[2]), float(gViewport[3]));
     if (p.atlas != -1 && p.atlas != 0) {
         auto a = gAtlases.find(gArrayOn[0]);
         if (a != gAtlases.end()) {
-            glUniform4f(p.atlas, float(a->second.w), float(a->second.h), float(a->second.cols), 0.0f);
-            glUniform4f(p.atlasInv, 1.0f / float(a->second.aw), 1.0f / float(a->second.ah), 0.0f, 0.0f);
+            put4(2, p.atlas, float(a->second.w), float(a->second.h), float(a->second.cols), 0.0f);
+            put4(3, p.atlasInv, 1.0f / float(a->second.aw), 1.0f / float(a->second.ah), 0.0f, 0.0f);
             if (p.atlasV != -1 && p.atlasV != 0)
-                glUniform4f(p.atlasV, float(a->second.w), float(a->second.h), float(a->second.cols), 0.0f);
+                put4(4, p.atlasV, float(a->second.w), float(a->second.h), float(a->second.cols), 0.0f);
             if (p.atlasInvV != -1 && p.atlasInvV != 0)
-                glUniform4f(p.atlasInvV, 1.0f / float(a->second.aw), 1.0f / float(a->second.ah), 0.0f, 0.0f);
+                put4(5, p.atlasInvV, 1.0f / float(a->second.aw), 1.0f / float(a->second.ah), 0.0f, 0.0f);
         }
     }
 }
@@ -1031,6 +1044,14 @@ void hotd::vita::worldDraw(WorldDraw kind) { gWorldDraw = kind; }
 uint64_t hotd::vitaperf::nowUs() { return sceKernelGetProcessTimeWide(); }
 void hotd::vitaperf::add(Slot k, uint64_t us) { gSlotUs[k] += us; }
 void hotd::vitaperf::count(Counter c) { ++gCounts[c]; }
+void hotd::vitaperf::soundThread(uint64_t mixUs, uint64_t boardUs, uint64_t waitUs, uint32_t frames)
+{
+    gSndMixUs += mixUs, gSndBoardUs += boardUs, gSndWaitUs += waitUs, gSndFrames += frames, ++gSndCalls;
+    // the worst callback against the time its frames last
+    const uint64_t pct = frames ? mixUs * 441 / (uint64_t(frames) * 100) : 0;   // its time / its frames' time, in %
+    uint64_t w = gSndWorstUs.load();
+    while (pct > w && !gSndWorstUs.compare_exchange_weak(w, pct)) {}
+}
 
 // ---- SDL's OpenGL calls, linked here (-Wl,--wrap) -----------------------------------------------------------------
 
@@ -1068,6 +1089,11 @@ bool __wrap_SDL_GL_SwapWindow(SDL_Window*)
 {
     DBGCHECK("before the swap");
     const uint64_t t0 = sceKernelGetProcessTimeWide();
+    if (gSteady30) {   // (a frame shown for two refreshes at least: an even beat where some frames miss the 60)
+        static int last = 0;
+        while (int(sceDisplayGetVcount()) - last < 2 && int(sceDisplayGetVcount()) >= last) sceDisplayWaitVblankStart();
+        last = int(sceDisplayGetVcount());
+    }
     if (gSceneFbo) presentScene();
     else vglSwapBuffers(GL_FALSE);
     const uint64_t t1 = sceKernelGetProcessTimeWide();
@@ -1083,6 +1109,13 @@ bool __wrap_SDL_GL_SwapWindow(SDL_Window*)
             SDL_Log("vita: SELECT + L: the world program's twin without discards %s", kNames[gTwinMode]);
         }
         held = now;
+        static bool heldR = false;
+        const bool nowR = (pad.buttons & SCE_CTRL_SELECT) && (pad.buttons & SCE_CTRL_RTRIGGER);
+        if (nowR && !heldR) {
+            gSteady30 = !gSteady30;
+            SDL_Log("vita: SELECT + R: the frame rate %s", gSteady30 ? "steady at 30" : "free (up to 60)");
+        }
+        heldR = nowR;
     }
     DBGCHECK("after the swap");
     static uint64_t since = t1, swapUs = 0, draws = 0, opaque = 0, verts = 0, bytes = 0;
@@ -1103,6 +1136,18 @@ bool __wrap_SDL_GL_SwapWindow(SDL_Window*)
                 "the rest %.1f; %.1f skins rebuilt and %.1f ROM pages read from the card a frame", ms(Lap0), ms(Lap1),
                 ms(Lap2), ms(Lap3), ms(Lap4), ms(Lap5), double(gCounts[SkinRebuilds].exchange(0)) / f,
                 double(gCounts[RomPages].exchange(0)) / f);
+        SDL_Log("vita perf:   in the HUD: the 2D layer composed %.1f ms, sent %.1f; the frame outside these parts %.1f ms",
+                ms(HudCells), ms(HudSend), s * 1000.0 / f - double(swapUs) / 1000.0 / f - ms(Logic) - ms(Sound) - ms(View) -
+                ms(HudUnder) - ms(Hud) - ms(Menu));
+        {
+            const double fr = double(gSndFrames.exchange(0)), calls = double(gSndCalls.exchange(0));
+            const double mixUs = double(gSndMixUs.exchange(0)), boardUs = double(gSndBoardUs.exchange(0));
+            const double waitUs = double(gSndWaitUs.exchange(0)), real = fr / 44100.0 * 1e6;
+            SDL_Log("vita perf:   sound thread: %.0f%% of real time (the arcade board %.0f%%, the lock's wait %.0f%%), worst "
+                    "callback %u%%; %.0f callbacks of %.0f frames, %.0f frames in %.2f s", real > 0 ? 100.0 * mixUs / real : 0.0,
+                    real > 0 ? 100.0 * boardUs / real : 0.0, real > 0 ? 100.0 * waitUs / real : 0.0,
+                    unsigned(gSndWorstUs.exchange(0)), calls, calls > 0 ? fr / calls : 0.0, fr, s);
+        }
         for (uint64_t& u : gSlotUs) u = 0;
         gBigUp = BigUp{};
         since = t1, swapUs = draws = opaque = verts = bytes = 0, frames = 0;

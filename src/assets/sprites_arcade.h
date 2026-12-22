@@ -27,6 +27,21 @@ struct Arcade2D {
     // perf: compose with side for want 0, 1 and 2 at once (rgba[want], any[want]: something drawn there)
     static void composeSides(const uint8_t* tileRam, const uint8_t* charRam, const uint8_t* palette, bool high,
                              const uint8_t* side, std::vector<uint8_t> (&rgba)[3], bool (&any)[3]);
+    // vita (docs/vita.md): compose (side null: pic[0]) or composeSides (pic[0..2]) into pictures kept between calls: only
+    // the 8-line bands whose inputs changed are drawn again. stamp: a number that changes with each redraw of the band,
+    // unique over every picture (what a texture holds is told by it, without comparing pixels)
+    static constexpr int kBands = kHeight / 8;
+    struct Kept {
+        struct Pic {
+            std::vector<uint8_t> rgba;
+            bool any = false, bandAny[kBands] = {};
+            uint32_t stamp[kBands] = {};
+        } pic[3];
+        uint64_t hash[kBands] = {};
+        bool valid = false;
+    };
+    static const Kept& keep(const uint8_t* tileRam, const uint8_t* charRam, const uint8_t* palette, bool high,
+                            const uint8_t* side);
     // side / want (display2): with side (4 layers x 64 x 64 bytes, Runtime::cellSide) only the cells whose side is want
 };
 

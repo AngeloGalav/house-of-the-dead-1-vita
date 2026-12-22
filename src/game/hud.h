@@ -120,6 +120,10 @@ public:
     // overhaul: a window narrower than 4:3 letterboxes it, so nothing of the menu leaves the window)
     void drawPicture(const std::vector<uint8_t>& rgba, int w, int h, int windowWidth, int windowHeight)
     {
+#ifdef __vita__
+        // Front-end frames do not call drawUnder/draw to reset the upload sequence.
+        uploadNext_ = 0;
+#endif
         upload(rgba, w, h, windowWidth, windowHeight, 0.0f, true);
     }
     // blood2: a Remake menu screen composed on the GPU (Frontend::gpuLayers): the backdrop (its source a texture, the
@@ -169,6 +173,13 @@ private:
     UploadSlot uploadSlots_[kUploadSlots];
     size_t uploadNext_ = 0;
     bool underDrawn_ = false;
+    // the arcade 2D layer's usual case (keptOk): Arcade2D::keep's pictures in strips of 64 lines, a texture each (with a
+    // line of its neighbours above and below, for the filter), sent when a band in it changed, drawn when it has a pixel
+    static constexpr int kStrips = 6;
+    struct StripTex { unsigned tex = 0; uint32_t stamp = 0; };
+    StripTex strips_[2][3][kStrips];   // [priority][side]
+    bool keptOk(const Runtime& rt, int ww, int wh) const;
+    bool drawKept(const Runtime& rt, const uint8_t* tiles, int ww, int wh, bool high, const float* clear);
 #endif
     int uRect_ = -1;
     int uTint_ = -1;

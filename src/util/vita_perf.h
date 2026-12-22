@@ -7,11 +7,14 @@
 
 namespace hotd::vitaperf {
 
-enum Slot { Logic, Sound, View, Gl3d, HudUnder, Hud, Menu, Lap0, Lap1, Lap2, Lap3, Lap4, Lap5, kSlots };
+enum Slot { Logic, Sound, View, Gl3d, HudUnder, Hud, Menu, Lap0, Lap1, Lap2, Lap3, Lap4, Lap5, HudCells, HudSend, kSlots };
 uint64_t nowUs();
 void add(Slot s, uint64_t us);
 enum Counter { RomPages, SkinRebuilds, kCounters };
 void count(Counter c);
+// the sound thread (SDL's audio callback): its time in the mix, the arcade board's part of it, the wait for the mixer's
+// lock, and the output frames made; printed as a share of real time (above 100% the output underruns)
+void soundThread(uint64_t mixUs, uint64_t boardUs, uint64_t waitUs, uint32_t frames);
 
 struct Scope {
     Slot s;
