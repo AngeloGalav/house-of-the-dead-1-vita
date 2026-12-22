@@ -8,6 +8,13 @@
 #include <cstdlib>
 #include <cstring>
 #include <mutex>
+#include <thread>
+#ifdef __vita__
+#include <SDL3/SDL_log.h>
+#include <malloc.h>
+#include <psp2/kernel/threadmgr.h>
+extern "C" int _newlib_heap_size_user;   // (util/vita_app.cpp)
+#endif
 #include <unordered_map>
 #include <fstream>
 #include <set>
@@ -103,7 +110,7 @@ V3 rdv(const RomBytes& b, size_t word)
 class PagedRom {
 public:
     static constexpr size_t kPage = 32 * 1024, kSlots = 128;
-    explicit PagedRom(const std::string& path) : f_(std::fopen(path.c_str(), "rb"))
+    explicit PagedRom(const std::string& path) : path_(path), f_(std::fopen(path.c_str(), "rb"))
     {
         if (f_ && std::fseek(f_, 0, SEEK_END) == 0) {
             const long n = std::ftell(f_);
@@ -116,15 +123,28 @@ public:
     ~PagedRom()
     {
         if (f_) std::fclose(f_);
+        std::free(whole_);
     }
     PagedRom(const PagedRom&) = delete;
     PagedRom& operator=(const PagedRom&) = delete;
     bool ok() const { return f_ && size_ > 0; }
     size_t size() const { return size_; }
+    // the whole file in memory (malloc's, now this object's): read() without the card; null: given back
+    void setWhole(uint8_t* p)
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        std::free(whole_);
+        whole_ = p;
+    }
+    const std::string& path() const { return path_; }
     void read(size_t off, void* dst, size_t n)
     {
         std::lock_guard<std::mutex> lock(mutex_);   // (a stage loading on a worker, a skin rebuilt on the main thread)
         uint8_t* d = static_cast<uint8_t*>(dst);
+        if (whole_ && off < size_ && n <= size_ - off) {
+            std::memcpy(d, whole_ + off, n);
+            return;
+        }
         while (n > 0) {
             if (off >= size_) {
                 std::memset(d, 0, n);
@@ -169,6 +189,8 @@ private:
         return data_.data() + s * kPage;
     }
     std::mutex mutex_;
+    std::string path_;
+    uint8_t* whole_ = nullptr;
     std::FILE* f_ = nullptr;
     size_t size_ = 0;
     std::vector<uint8_t> data_;
@@ -191,6 +213,72 @@ void RomBytes::read(size_t off, void* dst, size_t n) const
     if (have) std::memcpy(dst, vec->data() + off, have);
     if (have < n) std::memset(static_cast<uint8_t*>(dst) + have, 0, n - have);
 }
+
+#ifdef __vita__
+namespace {
+// vita: during play the polygon and texture regions are read whole (48 MB), on a thread, as far as the heap has room: a
+// model built on its first draw (GameView::lazyModel) read its pages from the card, up to ~250 ms in a frame. Given
+// back before the next stage loads (dropWhole)
+std::mutex gWholeMutex;
+uint32_t gWholeGen = 0;                          // (gWholeMutex) a stage load ends the reading and what was read
+std::vector<std::weak_ptr<PagedRom>> gWhole;     // (gWholeMutex) the ones held whole
+
+void dropWhole()
+{
+    std::lock_guard<std::mutex> lock(gWholeMutex);
+    ++gWholeGen;
+    for (const std::weak_ptr<PagedRom>& w : gWhole)
+        if (auto r = w.lock()) r->setWhole(nullptr);
+    gWhole.clear();
+}
+
+void readWhole(std::vector<std::shared_ptr<PagedRom>> roms)
+{
+    uint32_t gen;
+    {
+        std::lock_guard<std::mutex> lock(gWholeMutex);
+        gen = gWholeGen;
+    }
+    std::thread([roms = std::move(roms), gen]() mutable {
+        sceKernelChangeThreadCpuAffinityMask(sceKernelGetThreadId(), SCE_KERNEL_CPU_MASK_USER_2);
+        for (std::shared_ptr<PagedRom>& r : roms) {
+            constexpr size_t kLeave = 30u << 20, kChunk = 128u << 10;   // (kLeave: the heap's room left to the game)
+            const size_t n = r->size(), used = size_t(mallinfo().uordblks);
+            uint8_t* p = used + n + kLeave <= size_t(_newlib_heap_size_user) ? static_cast<uint8_t*>(std::malloc(n)) : nullptr;
+            if (!p) {
+                SDL_Log("vita: %s stays on the card (%u MB of the heap in use)", r->path().c_str(), unsigned(used >> 20));
+                continue;
+            }
+            bool ok = false;
+            if (std::FILE* f = std::fopen(r->path().c_str(), "rb")) {
+                size_t at = 0;
+                while (at < n) {
+                    {
+                        std::lock_guard<std::mutex> lock(gWholeMutex);
+                        if (gen != gWholeGen) break;
+                    }
+                    const size_t got = std::fread(p + at, 1, std::min(kChunk, n - at), f);
+                    if (!got) break;
+                    at += got;
+                    sceKernelDelayThread(500);   // (the card's other readers)
+                }
+                ok = at == n;
+                std::fclose(f);
+            }
+            std::lock_guard<std::mutex> lock(gWholeMutex);
+            if (!ok || gen != gWholeGen) {
+                std::free(p);
+                if (gen != gWholeGen) return;
+                continue;
+            }
+            r->setWhole(p);
+            gWhole.push_back(r);
+            SDL_Log("vita: %s held in memory (%u MB)", r->path().c_str(), unsigned(n >> 20));
+        }
+    }).detach();
+}
+} // namespace
+#endif
 
 RomBytes ArcadeSource::polygonBytes() const
 {
@@ -604,6 +692,9 @@ bool ArcadeSource::loadTextureSet(int stage, int setIndex, const std::string& ta
 std::unique_ptr<StageData> ArcadeSource::loadStage(int stage, std::string& err)
 {
     if (!available_) { err = status_; return nullptr; }
+#ifdef __vita__
+    dropWhole();
+#endif
     if (stage < 0 || stage >= 4) { err = "arcade: no placement table for stage " + std::to_string(stage); return nullptr; }
     if (!loadRegions(err)) return nullptr;
     for (int s = 0; s < 4; ++s)
@@ -893,7 +984,13 @@ bool ArcadeSource::buildModel(int stage, uint32_t key, int setCount, Model& mode
 {
     if (stage < 0 || stage >= 4 || palettes_[stage].empty()) return false;
     std::string err;
+#ifdef __vita__
+    const bool first = !polygonsPaged_;
+#endif
     if (!loadRegions(err)) return false;   // (vita: the polygons' file opened again)
+#ifdef __vita__
+    if (first) readWhole({polygonsPaged_, texturesPaged_});
+#endif
     return buildModelFrom(stage, key, setCount, polygonBytes(), model) && model.triangleCount() > 0;
 }
 

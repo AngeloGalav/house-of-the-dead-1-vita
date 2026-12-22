@@ -17,6 +17,9 @@
 #include <sstream>
 #ifdef __vita__
 #include <psp2/kernel/clib.h>
+#include <psp2/kernel/threadmgr.h>
+#include <condition_variable>
+#include <thread>
 #endif
 
 #ifdef _WIN32
@@ -156,22 +159,71 @@ std::string clock()
     return b;
 }
 
+#ifdef __vita__
+// vita: the log file written by a thread of its own, on the third core: each line flushed to the memory card (and SDL's
+// own output to stderr.txt after it) held the game's thread, several lines together once a second. A line is on the card
+// a moment after it was logged; a crash loses at most the lines of that moment
+std::mutex gLinesMutex;
+std::condition_variable gLinesReady;
+std::deque<std::string> gLines;
+void logWriter()
+{
+    sceKernelChangeThreadCpuAffinityMask(sceKernelGetThreadId(), SCE_KERNEL_CPU_MASK_USER_2);
+    for (;;) {
+        std::deque<std::string> take;
+        {
+            std::unique_lock<std::mutex> lock(gLinesMutex);
+            gLinesReady.wait(lock, [] { return !gLines.empty(); });
+            take.swap(gLines);
+        }
+        for (const std::string& l : take) std::fputs(l.c_str(), gLog), std::fputc('\n', gLog);
+        std::fflush(gLog);
+    }
+}
+void logDrain()   // (at the end: what the thread has not taken yet)
+{
+    std::lock_guard<std::mutex> lock(gLinesMutex);
+    for (const std::string& l : gLines) std::fputs(l.c_str(), gLog), std::fputc('\n', gLog);
+    gLines.clear();
+    std::fflush(gLog);
+}
+#endif
+
 void SDLCALL logOut(void* data, int category, SDL_LogPriority priority, const char* message)
 {
     {
         std::lock_guard<std::mutex> lock(gLogMutex);
         const std::string line = clock() + "  " + (message ? message : "");
+#ifdef __vita__
+        if (gLog) {
+            static const bool started = [] {
+                std::thread(logWriter).detach();
+                std::atexit(logDrain);
+                return true;
+            }();
+            (void)started;
+            {
+                std::lock_guard<std::mutex> q(gLinesMutex);
+                gLines.push_back(line);
+            }
+            gLinesReady.notify_one();
+        }
+#else
         if (gLog) {
             std::fputs(line.c_str(), gLog);
             std::fputc('\n', gLog);
             std::fflush(gLog);   // the log survives a crash
         }
+#endif
 #ifdef __vita__
         sceClibPrintf("%s\n", line.c_str());   // (Vita3K's own log: its file writes are lost when it crashes)
 #endif
         gRecent.push_back(line);
         if (gRecent.size() > 60) gRecent.pop_front();
     }
+#ifdef __vita__
+    if (gLog) return;   // (stderr.txt: the same lines again)
+#endif
     if (gDefaultOut) gDefaultOut(gDefaultData, category, priority, message);
 }
 
