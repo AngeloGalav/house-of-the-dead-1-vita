@@ -5263,7 +5263,14 @@ int main(int argc, char* argv[])
             SDL_Log("no WAV output: %s", err.c_str());
         // the sound source (LaunchConfig::sound; user 2026-10-20): Auto and Arcade = the arcade sound board (every mode,
         // PC Mode too), PC = the PC sound. No arcade sound ROMs: the PC sound.
-        if (cfg.sound != 2) {
+#ifdef __vita__
+        // vita: Auto = the PC sound: the board (the 68000 and the SCSP with its DSP, a sample at a time) is too much for
+        // the console's CPU in the audio callback; Arcade chosen in the options still starts it
+        const bool wantBoard = cfg.sound == 1;
+#else
+        const bool wantBoard = cfg.sound != 2;
+#endif
+        if (wantBoard) {
             static std::vector<uint8_t> prog, samples;   // read once
             std::string e;
             if ((!prog.empty() || loadSoundRoms(regions, cfg.arcade, prog, samples, e)) && audio.startBoard(prog, samples, e)) {
@@ -5272,8 +5279,13 @@ int main(int argc, char* argv[])
             }
             else
                 SDL_Log("[sound] the PC sound (arcade sound board: %s)", e.c_str());
-        } else
+        } else {
             audio.stopBoard();
+#ifdef __vita__
+            SDL_Log("[sound] the PC sound (Options > Sound: Arcade for the sound board)");
+            (void)audio.hasMusicTrack(3);   // (the music files looked up now, not at the first track in play)
+#endif
+        }
     };
     // the game from the snapshot (again after a game over: next_mode would go to the attract mode, the teaser starts
     // the chapter again)

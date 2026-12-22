@@ -11,6 +11,7 @@
 // the music cues are logged and skipped.
 #pragma once
 
+#include <atomic>
 #include <cstdint>
 #include <cstdio>
 #include <functional>
@@ -19,6 +20,7 @@
 #include <mutex>
 #include <set>
 #include <string>
+#include <thread>
 #include <vector>
 
 namespace hotd::audio { class SoundBoard; }
@@ -174,6 +176,17 @@ private:
     struct TrackFile { std::string path, where; int rank = 0; };
     void indexTracks();   // the music files of every music place (audio.cpp "musicdirs")
     void playTrack(int track, bool loop);
+    std::unique_ptr<Music> openMusic(const std::string& path, bool loop);   // (null: not readable; any thread)
+    // vita: a cue's track read and opened on a thread (the memory card took ~0.6 s of the game's); it starts when it is
+    // there, unless the music was stopped or another track asked for meanwhile
+    void playTrackLater(int track, bool loop);
+    std::thread musicThread_;
+    std::mutex musicWantLock_;
+    struct MusicWant { std::string path; bool loop = false; bool set = false; uint32_t gen = 0; } musicWant_;
+    bool musicWorking_ = false;           // the thread runs (musicWantLock_)
+    std::atomic<uint32_t> musicGen_{0};   // counts the tracks asked for and the stops
+    std::atomic<bool> musicPending_{false};
+    bool allHeld_ = false;                // pause()'s last (lock_)
     void stopMusic();
     void mix(float* out, int frames);
     static void callback(void* self, SDL_AudioStream* stream, int additional, int total);
@@ -202,6 +215,7 @@ private:
     bool musicOn_ = true;
     bool musicHeld_ = false;   // Audio::pause
     std::vector<float> mixBuf_;
+    uint64_t sndBoardUs_ = 0, sndWaitUs_ = 0;   // vita perf: this callback's board time and lock wait
     std::FILE* wav_ = nullptr;
     uint64_t wavFrames_ = 0;
     double wavFrac_ = 0;

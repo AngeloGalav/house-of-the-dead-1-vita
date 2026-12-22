@@ -12,6 +12,9 @@ namespace hotd::audio { class SoundBoard {}; }   // never made: complete for Aud
 #endif
 
 #include <SDL3/SDL.h>
+#ifdef __vita__
+#include <psp2/kernel/threadmgr.h>
+#endif
 
 #include <algorithm>
 #include <cctype>
@@ -349,6 +352,9 @@ bool Audio::init(const std::string& pcRoot, bool device, std::string& err)
         return false;
     }
     const SDL_AudioSpec spec{SDL_AUDIO_F32, 2, kRate};
+#ifdef __vita__
+    SDL_SetHint(SDL_HINT_AUDIO_DEVICE_SAMPLE_FRAMES, "1024");   // (about 23 ms a buffer: room for a late callback)
+#endif
     stream_ = SDL_OpenAudioDeviceStream(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK, &spec, &Audio::callback, this);
     if (!stream_) {
         err = std::string("audio device: ") + SDL_GetError();
@@ -419,6 +425,10 @@ void Audio::shutdown()
         SDL_DestroyAudioStream(stream_);
         stream_ = nullptr;
     }
+    ++musicGen_;
+    if (musicThread_.joinable())
+        musicThread_.join();
+    musicPending_ = false;
     music_.reset();
 }
 
@@ -896,7 +906,11 @@ void Audio::pcCue(int n)
         break;
     case 3:
         if (c.value != -1)
+#ifdef __vita__
+            playTrackLater(c.value, n != 11 && n != 13);
+#else
             playTrack(c.value, n != 11 && n != 13);
+#endif
         break;
     case 4:
         if (const auto* data = loadOneShot(c.name)) {
@@ -1157,10 +1171,80 @@ void Audio::playTrack(int track, bool loop)
     const TrackFile& tf = found->second;
     if (loggedTracks_.insert(track).second)
         note("music: track " + std::to_string(track) + " from " + tf.where + ": " + tf.path);
+    ++musicGen_;
+    musicPending_ = false;
+    auto m = openMusic(tf.path, loop);
+    if (!m)
+        return;
+    std::lock_guard<std::recursive_mutex> g(lock_);
+    music_ = std::move(m);
+    musicHeld_ = false;
+#else
+    (void)loop;
+    note(std::string("music: ") + name + " (built without stb_vorbis / dr_mp3: no music)");
+#endif
+}
+
+void Audio::playTrackLater(int track, bool loop)
+{
+#ifdef HOTD_HAVE_MUSIC
+    if (!tracksIndexed_)
+        indexTracks();
+    const auto found = tracks_.find(track);
+    if (found == tracks_.end()) {
+        playTrack(track, loop);   // (says so)
+        return;
+    }
+    if (loggedTracks_.insert(track).second)
+        note("music: track " + std::to_string(track) + " from " + found->second.where + ": " + found->second.path);
+    std::lock_guard<std::mutex> w(musicWantLock_);
+    musicWant_ = {found->second.path, loop, true, ++musicGen_};
+    musicPending_ = true;
+    if (musicWorking_)
+        return;   // (the thread takes the newest one when it is done)
+    if (musicThread_.joinable())
+        musicThread_.join();   // (ended already)
+    musicWorking_ = true;
+    musicThread_ = std::thread([this] {
+#ifdef __vita__
+        sceKernelChangeThreadCpuAffinityMask(sceKernelGetThreadId(), SCE_KERNEL_CPU_MASK_USER_2);
+#endif
+        for (;;) {
+            MusicWant want;
+            {
+                std::lock_guard<std::mutex> l(musicWantLock_);
+                if (!musicWant_.set) {
+                    musicWorking_ = false;
+                    return;
+                }
+                want = musicWant_;
+                musicWant_.set = false;
+            }
+            std::unique_ptr<Music> m = openMusic(want.path, want.loop), old;
+            std::lock_guard<std::recursive_mutex> g(lock_);
+            if (want.gen != musicGen_)
+                continue;
+            if (m) {
+                old = std::move(music_);
+                music_ = std::move(m);
+                musicHeld_ = allHeld_;
+            }
+            musicPending_ = false;
+        }
+    });
+#else
+    playTrack(track, loop);
+#endif
+}
+
+std::unique_ptr<Audio::Music> Audio::openMusic(const std::string& path, bool loop)
+{
+#ifdef HOTD_HAVE_MUSIC
+    const TrackFile tf{path, {}, 0};
     auto m = std::make_unique<Music>();
     if (!pcfs::readFile(tf.path, m->data) || m->data.empty()) {
         note("music: cannot read " + tf.path);
-        return;
+        return nullptr;
     }
     const bool mp3 = tf.path.size() > 4 && SDL_strcasecmp(tf.path.c_str() + tf.path.size() - 4, ".mp3") == 0;
     const bool wav = tf.path.size() > 4 && SDL_strcasecmp(tf.path.c_str() + tf.path.size() - 4, ".wav") == 0;
@@ -1210,7 +1294,7 @@ void Audio::playTrack(int track, bool loop)
     }
     if (!ok) {
         note("music: cannot open " + tf.path);
-        return;
+        return nullptr;
     }
     m->loop = loop;
 #ifdef HOTD_HAVE_STB_VORBIS
@@ -1222,12 +1306,10 @@ void Audio::playTrack(int track, bool loop)
         drmp3_seek_to_pcm_frame(&m->mp3, 0);
     }
 #endif
-    std::lock_guard<std::recursive_mutex> g(lock_);
-    music_ = std::move(m);
-    musicHeld_ = false;
+    return m;
 #else
-    (void)loop;
-    note(std::string("music: ") + name + " (built without stb_vorbis / dr_mp3: no music)");
+    (void)path, (void)loop;
+    return nullptr;
 #endif
 }
 
@@ -1255,7 +1337,7 @@ bool Audio::hasMusicTrack(int track)
 
 bool Audio::musicPlaying() const
 {
-    return music_ != nullptr;
+    return music_ != nullptr || musicPending_;
 }
 
 bool Audio::musicTime(double& pos, double& len, int& loops) const
@@ -1356,13 +1438,21 @@ bool Audio::cueSounding(int cue)
 void Audio::stopMusic()
 {
     std::lock_guard<std::recursive_mutex> g(lock_);
+    ++musicGen_;   // (a track still being read is not started)
+    musicPending_ = false;
     music_.reset();
 }
 
 void Audio::mix(float* out, int frames)
 {
     std::fill(out, out + frames * 2, 0.0f);
+#ifdef __vita__
+    const uint64_t waitT0 = vitaperf::nowUs();
+#endif
     std::lock_guard<std::recursive_mutex> g(lock_);
+#ifdef __vita__
+    sndWaitUs_ = vitaperf::nowUs() - waitT0;
+#endif
     // totd7: the direct voices (TotD 0's typing sounds) into their own buffer, added after the limiter and the board
     if (directBuf_.size() < size_t(frames) * 2)
         directBuf_.resize(size_t(frames) * 2);
@@ -1436,7 +1526,13 @@ void Audio::mix(float* out, int frames)
         if (boardBuf_.size() < size_t(frames) * 2)
             boardBuf_.resize(size_t(frames) * 2);
         std::fill(boardBuf_.begin(), boardBuf_.begin() + frames * 2, 0.0f);
+#ifdef __vita__
+        const uint64_t boardT0 = vitaperf::nowUs();
+#endif
         board_->render(boardBuf_.data(), frames, 1.0f);
+#ifdef __vita__
+        sndBoardUs_ = vitaperf::nowUs() - boardT0;
+#endif
         const float gain = 5.5f * (boardVolume_ >= 0 ? boardVolume_ : sfxVolume_ / 0.8f);
         float peak = 0;
         for (int i = 0; i < frames * 2; ++i) {
@@ -1468,6 +1564,7 @@ void Audio::pause(bool hold)
     for (Voice& v : voices_)
         if (v.data)
             v.held = hold;
+    allHeld_ = hold;
     musicHeld_ = hold && music_ != nullptr;   // patch 6: only a track that plays is paused (and so resumed)
     boardHeld_ = hold;
 }
@@ -1475,12 +1572,26 @@ void Audio::pause(bool hold)
 void Audio::callback(void* self, SDL_AudioStream* stream, int additional, int)
 {
     Audio& a = *static_cast<Audio*>(self);
+#ifdef __vita__
+    static bool placed = false;   // the mixer on a core of its own, away from the game's and the GL's (the first core)
+    if (!placed) {
+        placed = true;
+        sceKernelChangeThreadCpuAffinityMask(sceKernelGetThreadId(), SCE_KERNEL_CPU_MASK_USER_1);
+    }
+#endif
     const int frames = additional / int(sizeof(float) * 2);
     if (frames <= 0)
         return;
     if (a.mixBuf_.size() < size_t(frames) * 2)
         a.mixBuf_.resize(size_t(frames) * 2);
+#ifdef __vita__
+    const uint64_t t0 = vitaperf::nowUs();
+    a.sndBoardUs_ = a.sndWaitUs_ = 0;
+#endif
     a.mix(a.mixBuf_.data(), frames);
+#ifdef __vita__
+    vitaperf::soundThread(vitaperf::nowUs() - t0, a.sndBoardUs_, a.sndWaitUs_, uint32_t(frames));
+#endif
     SDL_PutAudioStreamData(stream, a.mixBuf_.data(), frames * int(sizeof(float) * 2));
 }
 
