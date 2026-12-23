@@ -8,18 +8,32 @@ The VPK (7.8 MB) builds in Docker and the game runs on a real console: Chapter 1
 with the arcade models, at the full picture size (2026-12-22). The tenth
 round is v0.9.0, the first release (2026-12-23): played on the console to the ending, at 58 fps or more in 93% of the seconds.
 
-### To do next: v0.9.1
+### v0.9.1
 
-- [ ] The arcade sound: the chainsaw goes on after its owner is killed (not with the PC sound).
-- [ ] The LIFE UP! picture when a scientist gives a first aid kit.
-- [ ] A crash from Chapter 2's end to Chapter 3, playing from the start (2026-12-23 19:32:38, right after the ragdolls' walls;
-      the last figures: heap 156 MB used, 68 free, graphics 57 MB free). Memory is suspected.
-- [ ] Some characters' parts still clip.
-- [ ] The Gallery's interface and controls.
-- [ ] The intro does not play again after a while on the main menu.
-- [ ] No shadows under the characters in Chapter 1's first scene (seen in the Vita's depth mode on a PC).
-- [ ] The README: screenshots, a link to a release once there is one, and a try of its Windows (WSL) steps.
-- [ ] Loading: the first start of a chapter takes ~14 s (the coplanar layers 4.7 s of it, no faster with three workers).
+Fixed on 2026-12-23, checked on a PC; **the last form of the chapter change not yet on the console**:
+
+- [x] The arcade sound: the chainsaw went on after its owner was killed. `0xA01356` stops it on the board, and `kCuts` missed
+      that pair. Also `0xBE5000`, which silences every sound but the songs, did nothing (the elevator's hum ends only by it).
+- [x] The LIFE UP! picture: it stands at the near plane, 1 unit from the eye, and the Vita's GPU has no depth clamp: cut
+      away. `Renderer::nearPush` moves such small objects just behind the plane (on a PC: `HOTD_NO_DEPTH_CLAMP=1`). The
+      shot's flash too.
+- [x] The crash from Chapter 2's end to Chapter 3: the new world's vertices were sent while the old world was still in the
+      graphics memory (57 MB free); no buffer, and a copy to address 0. The old one goes first now, and the change shows the
+      loading picture instead of a picture that stands still for ~8 s. (Then Chapter 1 to 2 ran out of the heap on the console,
+      with the arcade models: the old world stayed in main memory. All of it goes first now.)
+- [x] The intro plays again after 30 s without a button on the main menu (the story, then the title; any button: the menu).
+- [x] The main menu opens with an item chosen, a group with its first one, and Back returns to the item used last.
+- [x] The Gallery has a page of its own (`src/game/gallery_vita.cpp`): larger letters, everything on buttons the console has
+      (docs/vita.md), no reflection on the floor (it drew the model and the stage twice). Its Cut-scenes page is written too,
+      but left out for now (`kScenesTab`).
+- [x] Loading: the coplanar layers (4.7 s of a chapter's first start on the console) pass over the triangles too far apart:
+      the same layers in every chapter, about twice as fast on one core of a PC. To measure on the console.
+
+Open:
+
+- [ ] Some characters' parts still clip (which ones, and where).
+- [ ] The README: a try of its Windows (WSL) steps.
+- [ ] Loading: the rest of the ~14 s of a chapter's first start.
 
 ## How to use it
 

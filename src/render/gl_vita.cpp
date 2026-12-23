@@ -728,6 +728,10 @@ void liveBytes(std::map<GLuint, uint32_t>& m, uint64_t& total, GLuint id, uint32
 void vBufferData(GLenum target, GLsizeiptr n, const void* data, GLenum usage)
 {
     if (target == GL_ARRAY_BUFFER && gArrayBuffer) liveBytes(gBufBytes, gBufTotal, gArrayBuffer, uint32_t(n));
+    // (vitaGL says nothing of memory it did not get, and the copy into the buffer then ends the program: the last line tells)
+    if (n >= (4 << 20))
+        SDL_Log("vita: a buffer of %u KB; vitaGL free: %u KB (RAM %u KB, VRAM %u KB)", unsigned(n >> 10), unsigned(vglMemFree(VGL_MEM_ALL) >> 10),
+                unsigned(vglMemFree(VGL_MEM_RAM) >> 10), unsigned(vglMemFree(VGL_MEM_VRAM) >> 10));
     glBufferData(target, n, data, usage);
 }
 void vDeleteBuffers(GLsizei n, const GLuint* b)

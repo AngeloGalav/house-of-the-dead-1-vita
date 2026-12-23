@@ -142,6 +142,9 @@
 #include <SDL3/SDL.h>
 #include <SDL3/SDL_main.h>
 
+#ifdef __vita__
+#include <malloc.h>
+#endif
 #include <algorithm>
 #include <chrono>
 #include <functional>
@@ -6673,6 +6676,8 @@ int main(int argc, char* argv[])
     float galleryDragX = 0, galleryDragY = 0;
     Uint64 galleryTick = 0;
     int galleryFrames = 0;             // HOTD_GALLERY_SHOT: frames the page has been drawn
+    int vitaGalHeld = -1;              // vita: the d-pad direction held on the Gallery, and when it steps again
+    Uint64 vitaGalNext = 0;
     bool galleryPad = false;           // the last Gallery input came from a pad (its controls line)
     bool feLeftHeld = false;           // galfix3: the left button held, from the menu's events (the input test's drags)
     // a pad's axes (-1..1): [0] / [1] the right stick (turn), [2] / [3] the left stick (pan), [4] / [5] the left / right
@@ -6685,7 +6690,7 @@ int main(int argc, char* argv[])
     float galleryHint = 0;
     int galleryPage = 0;               // gallery3, the Remake layout: the description's page (Tab)
     int galleryPanel = 0;              // gallery blood: the Remake Gallery's settings panel: 0 Viewer, 1 Blood, 2 Damage (H)
-    auto galleryRemake =[&]() { return menu.cfg.galleryLayout == 1 && !galleryFull; };
+    auto galleryRemake =[&]() { return menu.cfg.galleryLayout == 1 && !galleryFull && !game::Frontend::vitaUi(); };
     // the Remake layout's grid: the entry dk places on in the shown category (left / right 1, up / down 3), kept inside
     auto galleryGrid = [&](int dk) {
         std::vector<int> list;
@@ -8044,14 +8049,14 @@ int main(int argc, char* argv[])
         }
         vrSwap(window);
     };
-    auto loadingBegin = [&]() {
+    auto loadingBegin = [&](int chapterNow = -1) {   // (a chapter the game goes on to; -1: what the menu starts)
         loadingOn = false;
         if (!launcher || !feLoaded || !game::Frontend::vitaUi() || !inputTestFile.empty()) return;
         std::string e;
         if (!loadingInit && (!loadPic.init(e) || !loadBar.init(e))) return;
         loadingInit = true;
-        const bool intro = titleNow == 1;
-        const std::string name = sceneStarting ? "Cut-scenes" : intro ? "The House of the Dead" : gSurvivalArena >= 0 ? "Survival"
+        const bool intro = chapterNow < 0 && titleNow == 1;
+        const std::string name = chapterNow >= 0 ? "Chapter " + std::to_string(chapterNow + 1) : sceneStarting ? "Cut-scenes" : intro ? "The House of the Dead" : gSurvivalArena >= 0 ? "Survival"
                                  : bossModeOpt ? "Boss Mode" : gPcMode ? "PC Mode" : menuChapter > 0 ? "Chapter " + std::to_string(menuChapter + 1) : "Arcade";
         std::vector<std::string> hints;
         if (!intro && !sceneStarting) {
@@ -8336,6 +8341,7 @@ int main(int argc, char* argv[])
         gScene.begin(host.runtime());
         // padglyphs: HOTD_SCENE_PROMPTS=<style> (pad_prompts.h padStyleKey; testing: the hint's picture per family)
         if (const char* sp = std::getenv("HOTD_SCENE_PROMPTS")) gScene.padType = game::padStyleByKey(sp);
+        if (game::Frontend::vitaUi()) gScene.padType = game::kPsVita;
         prevFrame.valid = false;
         SDL_Log("cut-scene viewer: Chapter %d scene %02d, %d players, %s models%s", gScene.scene().chapter + 1,
                 gScene.scene().scene, gScene.players, gScene.models ? "PC" : "arcade",
@@ -10536,6 +10542,8 @@ int main(int argc, char* argv[])
                 }
                 galleryTick = SDL_GetTicksNS();
                 galleryFrames = 0;
+                fe.vitaGalleryStart();
+                gallery.playing |= game::Frontend::vitaUi();   // (they move from the start there)
                 galleryFull = galleryDrag = galleryPanDrag = false;   // (the page; the info panel as it was this run)
                 fe.screenGallery();
             };
@@ -10614,7 +10622,8 @@ int main(int argc, char* argv[])
                 case 16: ++galleryPage; break;   // the Remake layout's description: the next page (Tab)
                 case 17: saveGallery(); break;   // regallery: the Cut-scenes page next (its category clicked)
                 case 2: gallery.toggleSource(); break;
-                case 3: gallery.nextMotion(1); break;
+                case 3: gallery.nextMotion(1); gallery.playing |= game::Frontend::vitaUi(); break;
+                case 80: gallery.zoom(1.7f); break;   // (vita: Square)
                 case 4: gallery.playing = !gallery.playing; break;
                 case 5: gallery.resetView(); break;
                 case 6: saveGallery(); gallery.close(); break;
@@ -10624,7 +10633,7 @@ int main(int argc, char* argv[])
                 case 13: gallery.autoTurn = !gallery.autoTurn; break;
                 case 14: gallery.nextLight(); break;
                 // galfix2: the Remake page's Viewer rows stepped back (their "<": Left, or a click on it)
-                case 30: gallery.nextMotion(-1); break;
+                case 30: gallery.nextMotion(-1); gallery.playing |= game::Frontend::vitaUi(); break;
                 case 31: gallery.light = (gallery.light + 8) % 9; break;
                 case 32: gallery.cycleBackground(-1); break;
                 case 33:   // (the layout back: the Remake style's three, else the two)
@@ -12476,6 +12485,26 @@ int main(int argc, char* argv[])
                 if (e.type == SDL_EVENT_KEY_DOWN && e.key.key == SDLK_V && (e.key.mod & SDL_KMOD_CTRL) && online.active(fe) &&
                     online.pasteCode(fe))
                     continue;   // (the Join page: Ctrl+V puts the copied code in the box)
+                // vita: the Gallery's and the Cut-scenes page's buttons (gallery_vita.cpp); a direction held goes on (below)
+                if (game::Frontend::vitaUi() && (e.type == SDL_EVENT_GAMEPAD_BUTTON_DOWN || e.type == SDL_EVENT_GAMEPAD_BUTTON_UP) &&
+                    ((fe.screen() == 17 && gallery.isOpen()) || (fe.screen() == 19 && fe.onScenes))) {
+                    using K = game::Frontend::VGalKey;
+                    static const std::pair<int, K> kKeys[] = {
+                        {SDL_GAMEPAD_BUTTON_DPAD_UP, K::Up}, {SDL_GAMEPAD_BUTTON_DPAD_DOWN, K::Down}, {SDL_GAMEPAD_BUTTON_DPAD_LEFT, K::Left},
+                        {SDL_GAMEPAD_BUTTON_DPAD_RIGHT, K::Right}, {SDL_GAMEPAD_BUTTON_LEFT_SHOULDER, K::L}, {SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER, K::R},
+                        {SDL_GAMEPAD_BUTTON_SOUTH, K::Cross}, {SDL_GAMEPAD_BUTTON_EAST, K::Circle}, {SDL_GAMEPAD_BUTTON_WEST, K::Square},
+                        {SDL_GAMEPAD_BUTTON_NORTH, K::Triangle}, {SDL_GAMEPAD_BUTTON_START, K::Start}};
+                    vitaGalHeld = -1;
+                    if (e.type == SDL_EVENT_GAMEPAD_BUTTON_DOWN)
+                        for (const auto& [b, k] : kKeys)
+                            if (b == int(e.gbutton.button)) {
+                                galleryPad = true, galleryHint = 4;
+                                if (k <= K::Right) vitaGalHeld = int(k), vitaGalNext = SDL_GetTicks() + 400;
+                                fe.vitaGalleryKey(k);
+                                break;
+                            }
+                    continue;
+                }
                 if (fe.screen() == 19 && fe.onScenes) {   // the Cut-scenes page's own keys and buttons (game/scene_view.h)
                     // gallery2: the page is the Gallery's last category: Tab / the triggers go on to its first (Shift+Tab,
                     // the left trigger: its last)
@@ -12985,6 +13014,13 @@ int main(int argc, char* argv[])
                             in.typed += v;
                         }
                     }
+                }
+            }
+            if (vitaGalHeld >= 0) {   // vita: the d-pad held on the Gallery's pages
+                if (fe.screen() != 17 && fe.screen() != 19) vitaGalHeld = -1;
+                else if (SDL_GetTicks() >= vitaGalNext) {
+                    fe.vitaGalleryKey(game::Frontend::VGalKey(vitaGalHeld));
+                    vitaGalNext = SDL_GetTicks() + 120;
                 }
             }
             float galleryDt = 0;
@@ -13874,7 +13910,8 @@ int main(int argc, char* argv[])
                 fe.clearAttract();
                 SDL_Log("front end: %s -> the attract", asked ? "Attract Demo" : "idle on the main menu");
                 if (enterAttract(asked)) {
-                    attractKind = asked ? 2 : 0;
+                    attractKind = asked ? 2 : game::Frontend::vitaUi() ? 1 : 0;   // (vita: the story and the title, once)
+                    attractRanked = false;
                     SDL_ShowCursor();
                     screen = Screen::Game;
                     continue;
@@ -14366,6 +14403,7 @@ int main(int argc, char* argv[])
                 gScene.padType = -1;
             if (const int forced = game::promptChoiceStyle(menu.cfg.padPrompts))
                 gScene.padType = forced < 0 ? -1 : forced;
+            if (game::Frontend::vitaUi()) gScene.padType = game::kPsVita;
             // actorswap: the Actors panel (A, a pad's left shoulder): Up / Down the role, Left / Right its actor
             if (gScene.castOpen && (ev.type == SDL_EVENT_KEY_DOWN || ev.type == SDL_EVENT_GAMEPAD_BUTTON_DOWN)) {
                 int dx = 0, dy = 0;
@@ -15460,8 +15498,46 @@ int main(int argc, char* argv[])
                 const std::string pcDir = cfg.models == 1 && pcFilesOk ? cfg.pc : std::string();
                 std::unique_ptr<game::GameView::Prepared> ready = gViewPrefetch.take(c, pcDir, viewBlood());
                 const bool ahead = ready != nullptr;
-                if (ahead ? fresh->finish(std::move(ready), err) : fresh->init(regions, dumps, texsets, c, err, pcDir, viewBlood())) {
+                // vita: one world in memory at a time, as at a game's start: the old one goes first, all of it. Chapter 3's
+                // vertices did not fit in the graphics memory beside Chapter 2's, and Chapter 2's files not in the heap
+                // beside Chapter 1's models (0.9.1's tests). vitaGL frees what the last frames drew some swaps later; then
+                // a worker reads the files under the loading picture
+                const bool alone = game::Frontend::vitaUi();
+                if (alone) {
+                    loadingBegin(c);
+#ifdef __vita__
+                    dropKept();
+#endif
                     view->shutdown();
+                    for (int k = 0; k < 10; ++k) {
+                        if (loadingOn) loadingFrame(true);
+                        else {
+                            gl::ClearColor(0.0f, 0.0f, 0.0f, 1.0f);
+                            gl::Clear(gl::COLOR_BUFFER_BIT | gl::DEPTH_BUFFER_BIT);
+                            vrSwap(window);
+                        }
+                    }
+                    view.reset();
+                    prevFrame.valid = false;
+#ifdef __vita__
+                    SDL_Log("chapter %d: the old world gone: heap %u MB used", c + 1, unsigned(mallinfo().uordblks >> 20));
+#endif
+                    if (!ready) {
+                        const int bl = viewBlood();
+                        auto job = std::async(std::launch::async, [&, c, bl]() {
+                            offMainCore();
+                            return game::GameView::prepare(regions, dumps, texsets, c, pcDir, bl);
+                        });
+                        loadingWait(job);
+                        ready = job.get();
+                    }
+                    if (loadingOn)
+                        for (const SDL_EventType t : {SDL_EVENT_GAMEPAD_BUTTON_DOWN, SDL_EVENT_KEY_DOWN, SDL_EVENT_MOUSE_BUTTON_DOWN, SDL_EVENT_FINGER_DOWN})
+                            SDL_FlushEvent(t);   // (as enterGame: presses during the load are no shots)
+                    loadingOn = false;
+                }
+                if (ready ? fresh->finish(std::move(ready), err) : fresh->init(regions, dumps, texsets, c, err, pcDir, viewBlood())) {
+                    if (view) view->shutdown();
                     view = std::move(fresh);
 #ifdef __vita__
                     viewKey = ViewPrefetch::keyOf(c, pcDir, viewBlood());
@@ -15473,6 +15549,7 @@ int main(int argc, char* argv[])
                     SDL_Log("chapter %d: %s", c + 1, err.c_str());
                 }
                 viewChapter = c;
+                if (!view) break;   // (vita: the new world could not be read: back to the menu, below)
             }
             for (uint64_t f : shotAt)
                 if (f == rt.frameCount)
@@ -15520,6 +15597,12 @@ int main(int argc, char* argv[])
                 break;
         }
         VITA_PERF_MARK(LoopTicks);
+        if (!view && game::Frontend::vitaUi()) {   // vita: a chapter's world could not be read, and the old one is gone
+            leaveGame();
+            if (launcher) screen = backToMenu();
+            else running = false;
+            continue;
+        }
         if (paused || sceneHold || lightGuns.calibrating() || now > next + 4 * frameNs || skipFast)
             next = now;
         if (inputTest)

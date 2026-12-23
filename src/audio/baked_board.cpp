@@ -128,11 +128,13 @@ void BakedBoard::stop()
 
 void BakedBoard::command(uint32_t code)
 {
-    if (code == 0xA014FF) {   // (everything off)
+    // (everything off; 0xBE5000, sent at a game's start, a chapter's end, a game over, is every sound but the songs:
+    // measured on the emulated board, the sounds that go round among them)
+    if (code == 0xA014FF || code == 0xBE5000) {
         for (Voice& v : voices_) v.ending = true;
         return;
     }
-    if ((code >> 16) != 0xA0) return;   // (0xBExxxx: a setting of the board, no sound)
+    if ((code >> 16) != 0xA0) return;   // (another 0xBExxxx: a setting of the board, no sound)
     for (Voice& v : voices_)            // (a code may only stop others: no recording of its own)
         if (v.e && cuts(code, v.e->code)) v.ending = true;
     const Entry* e = nullptr;

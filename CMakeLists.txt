@@ -3,7 +3,7 @@ cmake_minimum_required(VERSION 3.21)
 # THE version (a release: change this line only): the exes' VERSIONINFO, the main menu's corner, hotd --version
 project(hotd_m2 VERSION 1.3.1 LANGUAGES C CXX)
 # the PS Vita port's own version (its main menu shows it after the game's)
-set(HOTD_VITA_PORT_VERSION 0.9.0)
+set(HOTD_VITA_PORT_VERSION 0.9.1)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -98,6 +98,7 @@ set(HOTD_GAME_SOURCES
     src/game/frontend.cpp
     src/game/gallery_remake.cpp
     src/game/gallery_re.cpp
+    src/game/gallery_vita.cpp
     src/game/frontend_pcmode.cpp
     src/game/frontend_jukebox.cpp
     src/game/frontend_remake.cpp

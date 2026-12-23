@@ -10,6 +10,7 @@
 #include <algorithm>
 #include <atomic>
 #include <cctype>
+#include <chrono>
 #include <cmath>
 #include <cstddef>
 #ifdef __vita__
@@ -931,12 +932,19 @@ int markCoplanarLayers(Model& model)
         return samples(a, b) || samples(b, a);
     };
     int marked = 0;
+    std::vector<int> bucketAt(19 * 19 * 19);
     for (Mesh& me : model.meshes) {
         std::vector<Tri> tris;
         tris.reserve(me.vertices.size() / 3);
-        // quantized plane -> triangles (perf: hashed by the packed normal key; was a std::map of 4-int keys)
-        std::unordered_map<int, std::vector<int>> buckets;
-        auto bucketKey = [](int x, int y, int z) { return ((x + 16) << 10) | ((y + 16) << 5) | (z + 16); };
+        // quantized normal -> triangles
+        // near: the triangle's centroid and radius (perf: triangles too far apart to overlap are passed over before their
+        // planes are compared; most pairs of a world's walls and floors are)
+        struct Near { float c[3], r; int j; };
+        std::vector<std::vector<Near>> buckets;
+        // (perf: a table by the normal key, -9 .. 9 a side with the neighbours: a hash's 27 look-ups a triangle took longer
+        // than the comparisons)
+        auto bucketKey = [](int x, int y, int z) { return size_t(((x + 9) * 19 + (y + 9)) * 19 + (z + 9)); };
+        std::fill(bucketAt.begin(), bucketAt.end(), -1);
         for (size_t i = 0; i + 2 < me.vertices.size(); i += 3) {
             Tri t{};
             for (int k = 0; k < 3; ++k)
@@ -953,6 +961,10 @@ int markCoplanarLayers(Model& model)
                 t.d = t.n[0] * t.p[0][0] + t.n[1] * t.p[0][1] + t.n[2] * t.p[0][2];
                 float cen[3];
                 for (int c = 0; c < 3; ++c) cen[c] = (t.p[0][c] + t.p[1][c] + t.p[2][c]) / 3;
+                float rad = 0;
+                for (const auto& p : t.p)
+                    rad = std::max(rad, (p[0] - cen[0]) * (p[0] - cen[0]) + (p[1] - cen[1]) * (p[1] - cen[1]) + (p[2] - cen[2]) * (p[2] - cen[2]));
+                rad = std::sqrt(rad);
                 // x 8: normals within the 0.995 test (|n1 - n2| < 0.1) are at most one bucket apart
                 const std::array<int, 3> nk = {int(std::lround(t.n[0] * 8)), int(std::lround(t.n[1] * 8)), int(std::lround(t.n[2] * 8))};
                 // polish3: no plane-offset key (was round(d x 4), neighbours +-1): d = n . p moves by the tilt times the
@@ -965,10 +977,14 @@ int markCoplanarLayers(Model& model)
                 // it behind the black socket ("huge pupils"; MAME snap 0028: a white eyeball)
                 for (int bn = 0; bn < 27; ++bn) {
                     const int ox = bn % 3 - 1, oy = bn / 3 % 3 - 1, oz = bn / 9 - 1;
-                    auto b = buckets.find(bucketKey(nk[0] + ox, nk[1] + oy, nk[2] + oz));
-                    if (b == buckets.end()) continue;
-                    for (int j : b->second) {
-                        const Tri& u = tris[size_t(j)];
+                    const int b = bucketAt[bucketKey(nk[0] + ox, nk[1] + oy, nk[2] + oz)];
+                    if (b < 0) continue;
+                    for (const Near& o : buckets[size_t(b)]) {
+                        // an overlap needs a point of one over the other along its normal; with the tilt (0.1) and the
+                        // offset (0.1) the tests below allow, the centroids are then at most 1.23 (ra + rb) + 0.12 apart
+                        const float dx = o.c[0] - cen[0], dy = o.c[1] - cen[1], dz = o.c[2] - cen[2], far = 1.3f * (o.r + rad) + 0.3f;
+                        if (dx * dx + dy * dy + dz * dz > far * far) continue;
+                        const Tri& u = tris[size_t(o.j)];
                         if (u.n[0] * t.n[0] + u.n[1] * t.n[1] + u.n[2] * t.n[2] < 0.995f) continue;
                         // within 0.05 either side; up to 0.1 when the later triangle lies in front (along the
                         // outward normal; polish3: niwa01_03b's translucent window panes 0.052 over the facade)
@@ -977,7 +993,9 @@ int markCoplanarLayers(Model& model)
                         if (overlap(t, u)) t.layer = std::max(t.layer, std::min(u.layer + 1, 3));
                     }
                 }
-                buckets[bucketKey(nk[0], nk[1], nk[2])].push_back(idx);
+                int& own = bucketAt[bucketKey(nk[0], nk[1], nk[2])];
+                if (own < 0) own = int(buckets.size()), buckets.emplace_back();
+                buckets[size_t(own)].push_back({{cen[0], cen[1], cen[2]}, rad, idx});
                 if (const char* ck = coplanarKey; ck && std::strtoul(ck, nullptr, 16) == model.key)
                     for (int j = 0; j < idx; ++j) {
                         const Tri& u = tris[size_t(j)];
@@ -1478,9 +1496,9 @@ void Renderer::arcItem(const DrawItem& it, size_t place, const GpuSet& s, const 
     }
     o[10][3] = arcEye_[1];
     o[11][0] = 1.0f / arcScale_[0], o[11][1] = 1.0f / arcScale_[1], o[11][2] = 1.0f, o[11][3] = 0.05f * len[0];
-    o[12][0] = it.push, o[12][1] = arcVp_[14] + arcVp_[2] * arcEye_[0] + arcVp_[6] * arcEye_[1] + arcVp_[10] * arcEye_[2];
+    int rule = 0;
+    o[12][0] = nearPush(it, rule), o[12][1] = arcVp_[14] + arcVp_[2] * arcEye_[0] + arcVp_[6] * arcEye_[1] + arcVp_[10] * arcEye_[2];
     o[12][2] = it.depthBias * arcNear_, o[12][3] = 1e-5f * arcNear_;
-    const int rule = int(it.floorPull);
     o[13][0] = float(rule), o[13][1] = it.floorY, o[13][2] = rule == 2 ? 0.3f : 2.2f, o[13][3] = rule == 2 ? 3.0f : 14.0f;
     o[14][0] = o[14][1] = 0.0f;
     if (!pc && !uvScroll_.empty())
@@ -1537,6 +1555,28 @@ const Vertex* Renderer::solidFirst(const Vertex* v, size_t n, std::vector<Vertex
     return tmp.data();
 }
 #endif
+
+// Without a depth clamp (the Vita's GPU has none) what is nearer than the near plane is cut away, and what the game draws
+// in camera space stands right on it, 1 unit from the eye: LIFE UP!, the shot's flash. A small object there is pushed
+// just behind the plane, in depth only (DrawItem::push). On a PC: HOTD_NO_DEPTH_CLAMP=1
+float Renderer::nearPush(const DrawItem& it, int& floorRule) const
+{
+    floorRule = int(it.floorPull);
+    if (!nearCut_) return it.push;
+    const float* R = it.placement->rot;
+    const float* T = it.placement->pos;
+    float mid = 0, half = 0;   // (its bounds' depths)
+    for (int i = 0; i < 3; ++i) mid += nearFwd_[i] * (T[i] - nearEye_[i]);
+    for (int j = 0; j < 3; ++j) {
+        const float a = nearFwd_[0] * R[j] + nearFwd_[1] * R[3 + j] + nearFwd_[2] * R[6 + j];
+        mid += a * 0.5f * (it.model->boundsMin[j] + it.model->boundsMax[j]);
+        half += std::abs(a) * 0.5f * (it.model->boundsMax[j] - it.model->boundsMin[j]);
+    }
+    const float from = mid - half, least = nearZ_ * 1.02f;
+    if (from <= 0.0f || from >= least || mid + half > nearZ_ * 4.0f) return it.push;
+    floorRule = 0;   // (LIFE UP! is flat, a floor decal by its shape: pulled nearer again)
+    return std::max(it.push, (least - from) * 1.5f);   // (a push is along the line of sight: longer than the depth off the middle)
+}
 
 void Renderer::uploadModel(const StageData& stage, const Model& model)
 {
@@ -2208,6 +2248,12 @@ void Renderer::draw(const std::vector<DrawItem>& items, const Camera& cam, int w
         proj[8] = -(eye->tanRight + eye->tanLeft) / sx;
         proj[9] = -(eye->tanUp + eye->tanDown) / sy;
     }
+    std::copy_n(e, 3, nearEye_), std::copy_n(f, 3, nearFwd_), nearZ_ = n;
+#ifdef __vita__
+    nearCut_ = true;
+#else
+    nearCut_ = noClamp;
+#endif
     float vp[16];
     multiply(proj, view, vp);
     std::memcpy(lastViewProj, vp, sizeof vp);
@@ -2545,8 +2591,10 @@ void Renderer::draw(const std::vector<DrawItem>& items, const Camera& cam, int w
         set1f(kHybrid, uHybrid_, itemBand);
         if (sort || itemBand > 0.0f) set1i(kSortItem, uSortItem_, int(std::min<size_t>(ii, 127)));
         set1f(kFloorY, uFloorY_, it.floorY);
-        set1i(kFloorPull, uFloorPull_, int(it.floorPull) + (it.creature ? 4 : 0));
-        set1f(kPush, uPush_, it.push);
+        int floorRule = 0;
+        const float push = nearPush(it, floorRule);
+        set1i(kFloorPull, uFloorPull_, floorRule + (it.creature ? 4 : 0));
+        set1f(kPush, uPush_, push);
         set1f(kFade, uFade_, it.fade);
         set1i(kSideOnly, uSideOnly_, it.sideOnly ? 1 : 0);
         set1i(kRamp, uRamp, it.ramp >= 0 && it.ramp < 2 ? it.ramp : -1);

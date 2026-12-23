@@ -213,6 +213,9 @@ private:
     // vertices those are. The coplanar layers are told apart by their depth bias (markCoplanarLayers), not this order
     static const Vertex* solidFirst(const Vertex* v, size_t n, std::vector<Vertex>& tmp, int& solid);
 #endif
+    float nearPush(const DrawItem& it, int& floorRule) const;   // DrawItem::push, and what keeps a small object at the near plane from being cut
+    float nearEye_[3] = {}, nearFwd_[3] = {}, nearZ_ = 1.0f;   // (this draw's camera)
+    bool nearCut_ = false;
 #ifdef __vita__
     // vita: a corner of an arcade polygon as its own programs read it (render/vita_shaders.cpp kArcVs): what the general
     // vertex program works out of Vertex for every corner of every frame, once

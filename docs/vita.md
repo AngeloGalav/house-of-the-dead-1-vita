@@ -62,6 +62,12 @@ An empty file of this name in `ux0:data/hotd-rewrithe/` is read at the start (`v
 
 In the game, SELECT + R switches between steady 30 fps and up to 60, and SELECT + L compares the world shader's versions.
 
+## The Gallery
+
+The Gallery's buttons: L / R the category, up / down the entry, left / right its motion, Cross play or pause, Square nearer
+(twice, then the first view), Triangle the settings (L / R their page, up / down a row, left / right its value), START hides
+the page, Circle back; the right stick turns the model, the left one moves it.
+
 ## Testing on a PC
 
 A desktop build with `HOTD_VITA_UI=1` has the Vita's menus and buttons, and `HOTD_GALLERY_LEAN=1` the Vita's Gallery

@@ -759,7 +759,7 @@ public:
     int creatureYaw() const { return creatureYaw_; }
     // frontend_state 6 (0x420F2B): idle on the main menu for 30 s -> the attract; the host leaves the menu and clears it
     bool attractDue() const { return attractDue_; }
-    void clearAttract() { attractDue_ = false; idleReset_ = true; }
+    void clearAttract() { attractDue_ = false; idleReset_ = true; if (vitaUi()) fadeReset_ = true; }   // (vita: its idle time too)
 
 private:
     // ---- remakemenu: the menu model (both styles) and the Remake style's layout (frontend_remake.cpp) ----
@@ -1007,7 +1007,31 @@ private:
     // the PS Vita's look of the Remake style's pages (frontend_vita.cpp; docs/vita.md): flat and larger, for a 5" screen and
     // a pad: the draw functions above call these when vitaUi()
     void vitaMainMenu();
+    int vMainAt_[3] = {};   // the item used last on the main menu and in its groups
     void vitaPrompts(Widget* root, bool tabsKeys, std::function<void()> back);
+    // its Gallery and Cut-scenes page (gallery_vita.cpp)
+    struct VGalRow { std::string label, value; int next, back; bool on; };   // (back -1: none, round by next)
+    std::vector<VGalRow> vGalRows_;         // the settings' rows
+    bool vGalSet_ = false, vGalFull_ = false;   // the settings have the d-pad; the page is hidden
+    int vGalRow_ = 0, vGalZoom_ = 0, vGalCats_ = 6, vGalAt_ = 0, vGalIndex_ = 0, vGalScenes_ = 0;
+    std::vector<int> vGalEntries_;
+    std::vector<uint8_t> vGalCard_;
+    int vGalCardW_ = 0, vGalCardH_ = 0;
+    void vitaGallery(const GalleryText& g);
+    void vitaScenes(const ScenesText& s, const GalleryText& g);
+    void vGalTabs(const std::vector<std::string>& cats, int current);
+    void vGalPrompts(const std::vector<std::pair<std::string, std::string>>& ps, const std::string& hint);
+    void vGalSettings(int x, int y, int w);
+    void vGalCategory(int k);
+    void vGalRebuild();
+    std::vector<std::string> vGalWrap(const std::string& s, float h, float width);
+    int vGalLines(const std::string& s, int x, int y, int w, float h, uint32_t rgb, int bottom);
+    void vGalRow(Widget& w);
+    void vGalGround(Widget& w);
+    struct VGalPlate { int x, y, w, h; float a; };
+    std::vector<VGalPlate> vGalPlates_;
+    void vGalMark(Widget& w);
+    void vGalCard(Widget& w);
     void vPanel(Widget& w);
     void vStrip(Widget& w);
     void vTab(Widget& w);
@@ -1016,6 +1040,9 @@ private:
     void vitaCredits(std::vector<uint8_t>& canvas);   // the start-up's credits card (splash stage 2)
     std::vector<uint8_t> creditsImg_;
 public:
+    enum class VGalKey { Up, Down, Left, Right, L, R, Cross, Circle, Square, Triangle, Start };
+    void vitaGalleryKey(VGalKey k);   // a button on the Vita's Gallery or Cut-scenes page
+    void vitaGalleryStart() { vGalSet_ = false, vGalRow_ = 0, vGalZoom_ = 0; }
     bool vitaLoading(std::vector<uint8_t>& canvas, int& w, int& h, const std::string& name, const std::vector<std::string>& hints);
 private:
     void vPrompt(Widget& w);

@@ -1562,12 +1562,12 @@ void Frontend::screenGallery()
     galleryMirror_ = false;   // (sweep2: the page below laid out left to right, then mirrored for rtl at its end)
     if (style == kStyleRemake && galleryText) {   // regallery: the Remake style's own Gallery (its default layout, 0)
         const GalleryText g = galleryText();
-        galleryRe_ = g.layout != 1 && g.layout != 2;
+        galleryRe_ = vitaUi() || (g.layout != 1 && g.layout != 2);
         if (galleryRe_) {
             galleryFull_ = g.full;
             galleryInfo_ = g.info;
             galleryRemake_ = false;
-            remakeGallery(g);
+            vitaUi() ? vitaGallery(g) : remakeGallery(g);
             return;
         }
     }
@@ -1741,9 +1741,10 @@ void Frontend::screenScenes()
     }
     if (style == kStyleRemake && galleryText) {   // regallery: in the Remake Gallery's language (its layout 0)
         const GalleryText g = galleryText();
-        galleryRe_ = g.layout != 1 && g.layout != 2;
+        galleryRe_ = vitaUi() || (g.layout != 1 && g.layout != 2);
         if (galleryRe_) {
-            remakeScenes(scenesText ? scenesText() : ScenesText{}, g);
+            const ScenesText s = scenesText ? scenesText() : ScenesText{};
+            vitaUi() ? vitaScenes(s, g) : remakeScenes(s, g);
             return;
         }
     }
@@ -3250,6 +3251,7 @@ void Frontend::start()
     clickTimer_ = -1;
     cursorFrame_ = 0;
     mainGroup_ = 0;   // (menu2: the top of the main menu)
+    if (vitaUi()) remakeKey_.clear();   // (the focus on an item again: the pointer was put away above)
     if (onCue) {
         onCue(1);
         onCue(menuCue);   // default 22, the Chapter 4 song the PC sends; the "Menu music" setting (frontend.h)
@@ -3480,6 +3482,8 @@ void Frontend::update(const FrontendInput& inRaw, uint32_t nowMs)
     else
         fadeLin_ = std::max(0.0f, fadeLin_ - float(dt) / 450.0f);
     menuFade_ = fadeLin_ * fadeLin_ * (3.0f - 2.0f * fadeLin_);
+    if (vitaUi() && mainShown && nowMs - lastInputMs_ >= 30000)   // vita: the intro again (main.cpp: once, then back here)
+        attractDue_ = true;
     FrontendInput wake;
     if (waking) {   // (only the pointer's move; the held arrows count as held already: no step when they come back)
         wake.mouseMoved = inRaw.mouseMoved, wake.mouseX = inRaw.mouseX, wake.mouseY = inRaw.mouseY;

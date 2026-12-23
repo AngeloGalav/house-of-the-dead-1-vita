@@ -2,6 +2,7 @@
 
 #include "game/audio.h"
 #include "game/keybinds.h"
+#include "game/pad_prompts.h"
 
 #include <algorithm>
 #include <chrono>
@@ -421,6 +422,8 @@ static std::string keysLine(bool paused, bool slow, bool freeCam, int padType, b
         if (freeCam)
             return s + "FREE CAM" + (fast ? " FAST" : "") + "  Sticks move / look  " + n(kPiL1) + " / " + n(kPiR1) + " down / up  " +
                    n(kPiL3) + " speed  " + n(kPiBack) + " slow cam  " + n(kPiR3) + " off  " + n(kPiSouth) + " pause  " + n(kPiWest) + " replay  " + n(kPiEast) + " back";
+        if (padType == kPsVita)   // (no stick clicks: no free cam)
+            return s + "Cross pause  Square replay  Triangle slow  R clean view  L actors  Circle back";
         return s + n(kPiSouth) + " pause  " + n(kPiWest) + " replay  " + n(kPiNorth) + " slow  " + n(kPiL3) + " free cam  " + n(kPiR1) +
                " clean view  D-Down subtitles  " + n(kPiL1) + " actors  " + n(kPiEast) + " back";
     }
@@ -462,7 +465,7 @@ std::vector<std::string> SceneView::lines(const Runtime& rt) const
     } else {
         v.push_back(keysLine(paused, slow, freeCam, padType, freeFast, freeSlow));
     }
-    if (phase == Phase::Watching || phase == Phase::Over)
+    if ((phase == Phase::Watching || phase == Phase::Over) && padType != kPsVita)
         v.push_back(fxLine(fx));
     if (castOpen && phase != Phase::Seeking)
         for (const std::string& l : castLines())
@@ -476,7 +479,7 @@ std::vector<std::string> SceneView::hintLines() const
         return {};
     std::vector<std::string> v = {phase == Phase::Over ? overLine(freeCam, padType)
                                                        : keysLine(paused, slow, freeCam, padType, freeFast, freeSlow)};
-    if (phase != Phase::Seeking)
+    if (phase != Phase::Seeking && padType != kPsVita)
         v.push_back(fxLine(fx));
     if (castOpen)
         for (const std::string& l : castLines())

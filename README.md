@@ -10,6 +10,12 @@
   <a href="LICENSE"><img alt="License: GPLv3" src="https://img.shields.io/badge/license-GPLv3-5b7083?style=flat-square"></a>
 </p>
 
+<p align="center">
+  <img src="docs/images/chapter1.png" width="32%" alt="Chapter 1: a zombie lunges at the player, on the Vita at 60 fps">
+  <img src="docs/images/chapter1-2.png" width="32%" alt="Chapter 1: the same zombie, standing in the mansion's courtyard">
+  <img src="docs/images/chapter2.png" width="32%" alt="Chapter 2: a dark hall with lit window frames">
+</p>
+
 This port plays The House of the Dead (Sega, arcade 1996 / PC 1998) from the original games' own data, as native code on the Vita's CPU and GPU. It is based on [The House of the Dead: ReWrithe](https://github.com/TawhidI-602/The-House-of-the-Dead-ReWrithe) by Tawhid and contributors: the game logic is that project's work, a C++ rewrite that combines the arcade game with its PC version. Here it runs on [vitaGL](https://github.com/Rinnegatamante/vitaGL), with shaders, menus and controls of its own.
 
 **This port contains no game data.** You need your own copies of the arcade ROM set and of the 1998 PC game, which you convert on your computer.

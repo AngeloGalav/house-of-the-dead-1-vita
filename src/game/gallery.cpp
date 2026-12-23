@@ -1,4 +1,6 @@
 #include "game/gallery.h"
+
+#include "game/frontend.h"
 #include "game/gallery_cut.h"
 
 #include "assets/creature_pose.h"
@@ -1870,7 +1872,7 @@ void Gallery::draw(int ww, int wh, int x, int y, int w, int h, float lift, const
             backdropDraw(3, ww, wh, boxX, boxY, boxW, boxH, bg.rgb, shadow);
             staged = true;
             const float floorY = center_[1] - halfH_;
-            if (cam.pos[1] > floorY + 1.0f) {
+            if (cam.pos[1] > floorY + 1.0f && !Frontend::vitaUi()) {   // (vita: no reflection: the model and the stage drawn twice)
                 mirror_ = placements_;
                 std::vector<DrawItem> refl(items.begin(), items.begin() + std::ptrdiff_t(std::min(items.size(), placements_.size())));   // (the model, not its blood)
                 for (size_t i = 0; i < mirror_.size() && i < refl.size(); ++i) {

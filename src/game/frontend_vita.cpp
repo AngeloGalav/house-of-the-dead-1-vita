@@ -117,8 +117,10 @@ void Frontend::vitaMainMenu()
         w->user = it.heading ? 2 : it.act ? 0 : 1;
         w->id = 1;   // (vStrip: a menu item, from the left)
         if (it.act) {
-            setHandlers(w, [this, act = it.act](Widget&) {
+            setHandlers(w, [this, act = it.act, k, grp](Widget&) {
                 walking_ = false;
+                if (grp == 0) vMainAt_[1] = vMainAt_[2] = 0;   // (a group entered: its first item)
+                vMainAt_[std::clamp(grp, 0, 2)] = k;
                 act();
             }, &Frontend::hitRect);
             w->nav = true;
@@ -130,8 +132,16 @@ void Frontend::vitaMainMenu()
         screenMainMenu();
     }) : nullptr);
     addVersionTag();
-    if (remakeFirstFocus_ && !handShown_)
-        remakeFocus(0);
+    if (remakeFirstFocus_) {   // the item used last (coming back from its page), else the first
+        Widget* first = nullptr;
+        Widget* at = nullptr;
+        for (Widget* w = root_->child; w; w = w->next)
+            if (w->nav && w->activate) {
+                if (!first || w->y < first->y) first = w;
+                if (w->seed == 101 + vMainAt_[std::clamp(grp, 0, 2)] * 7 + grp * 53) at = w;
+            }
+        if (Widget* w = at ? at : first) px_ = w->x + w->w / 2, py_ = w->y + w->h / 2;
+    }
 }
 
 // the buttons in a row along the bottom right: each its picture, then what it does; they can be touched too. back null:
@@ -275,6 +285,10 @@ void Frontend::vPrompt(Widget& w)
             rKeyCap(cx, cy - 9.0f, 26.0f, 18.0f, false);
             rText(k, cx + 13.0f, cy - 6.0f, 12.0f, 0xF4ECE4, 1, 0.0f, 0);
             cx += 32.0f;
+        } else if (w.fitW > 40 && key.size() > 3 && key.find('/') == std::string::npos) {   // START: a wide cap
+            rKeyCap(cx, cy - 9.0f, float(w.fitW), 18.0f, false);
+            rText(k, cx + float(w.fitW) / 2, cy - 5.5f, 11.0f, 0xF4ECE4, 1, 0.0f, 0);
+            cx += float(w.fitW);
         } else {
             rKeyCap(cx, cy - 12.0f, 24.0f, 24.0f, true);
             if (!rPadSymbol(k, cx + 12.0f, cy, 13.0f))
