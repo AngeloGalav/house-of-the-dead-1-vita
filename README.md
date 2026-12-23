@@ -7,7 +7,7 @@
 
 <p align="center">
   <img alt="Platform: PS Vita" src="https://img.shields.io/badge/platform-PS%20Vita-2f5da8?style=flat-square">
-  <a href="LICENSE"><img alt="License: MIT" src="https://img.shields.io/badge/license-MIT-5b7083?style=flat-square"></a>
+  <a href="LICENSE"><img alt="License: GPLv3" src="https://img.shields.io/badge/license-GPLv3-5b7083?style=flat-square"></a>
 </p>
 
 This port plays The House of the Dead (Sega, arcade 1996 / PC 1998) from the original games' own data, as native code on the Vita's CPU and GPU. It is based on [The House of the Dead: ReWrithe](https://github.com/TawhidI-602/The-House-of-the-Dead-ReWrithe) by Tawhid and contributors: the game logic is that project's work, a C++ rewrite that combines the arcade game with its PC version. Here it runs on [vitaGL](https://github.com/Rinnegatamante/vitaGL), with shaders, menus and controls of its own.
@@ -15,7 +15,7 @@ This port plays The House of the Dead (Sega, arcade 1996 / PC 1998) from the ori
 **This port contains no game data.** You need your own copies of the arcade ROM set and of the 1998 PC game, which you convert on your computer.
 
 > [!NOTE]
-> This is a work in progress, tested on a console only in parts. A full playthrough on the Vita hasn't been recorded. See [what is open](#status).
+> This is a work in progress, tested on a console by one person so far. See [what is open](#status).
 
 The game has flashing lights, which may trigger seizures in people with photosensitive epilepsy. It also has horror violence and blood, and is meant for adults.
 
@@ -40,10 +40,10 @@ You need:
 - the 1998 PC game: a CD image (`.cue` with its `.bin` files), or the folder of an installed copy (the one with `THOTD.EXE`). The CD image is the better choice, because it has the music. An unpatched US or European copy works best
 - on your computer: Git and Docker (or Podman, with `HOTD_DOCKER=podman` before the commands)
 
-1. Get `hotd-rewrithe.vpk`: from the [releases](https://github.com/AngeloGalav/The-House-of-the-Dead-ReWrithe-vita/releases) when there is one, or build it yourself with `vita/build.sh`, which writes `build-vita/hotd-rewrithe.vpk`. Copy it anywhere on `ux0:`, open it in VitaShell and confirm.
+1. Get `hotd-rewrithe.vpk`: from the [latest release](https://github.com/AngeloGalav/house-of-the-dead-1-vita/releases), or build it yourself with `vita/build.sh`, which writes `build-vita/hotd-rewrithe.vpk`. Copy it anywhere on `ux0:`, open it in VitaShell and confirm.
 2. Convert your games. Your own files are only read, never changed:
    ```sh
-   git clone https://github.com/AngeloGalav/The-House-of-the-Dead-ReWrithe-vita hotd-vita && cd hotd-vita
+   git clone https://github.com/AngeloGalav/house-of-the-dead-1-vita hotd-vita && cd hotd-vita
    vita/repack.sh "/path/to/hotd.zip" "/path/to/The House of the Dead.cue"
    ```
    The first run also makes the Docker image with the tools, so it takes longer. A `MISSING` line means that your copy lacks that file; `another version` means that the file differs from the checked release.
@@ -60,7 +60,7 @@ The scripts need a Linux shell, which Windows has in WSL.
 3. In the **Ubuntu** window, paste these lines one at a time, with your own paths in the last one. Your `C:` drive is at `/mnt/c` there, so `C:\Games\hotd.zip` becomes `/mnt/c/Games/hotd.zip`:
    ```sh
    cd ~
-   git clone https://github.com/AngeloGalav/The-House-of-the-Dead-ReWrithe-vita hotd-vita
+   git clone https://github.com/AngeloGalav/house-of-the-dead-1-vita hotd-vita
    cd hotd-vita
    vita/repack.sh "/mnt/c/Games/hotd.zip" "/mnt/c/Games/HOTD/The House of the Dead.cue"
    ```
@@ -121,7 +121,7 @@ The full list is in [NOTICE.md](NOTICE.md) and [CREDITS.txt](docs/release/CREDIT
 
 ## License
 
-The code is under the [MIT License](LICENSE). Bundled third-party code and assets keep their own licenses ([NOTICE.md](NOTICE.md)).
+This port is released under the [GNU General Public License v3.0](LICENSE). ReWrithe, which it is made from, is under the MIT License, and its code stays available under those terms ([LICENSE-MIT.txt](LICENSE-MIT.txt)). Bundled third-party code and assets keep their own licenses ([NOTICE.md](NOTICE.md)).
 
 This is a fan project, not affiliated with or endorsed by SEGA or Sony. *The House of the Dead* is a trademark of SEGA and PlayStation Vita is a trademark of Sony Interactive Entertainment.
 

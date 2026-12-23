@@ -6,24 +6,18 @@ Last updated: 2026-12-23. **Tests run on the console only** (Vita3K is no longer
 
 The VPK (7.8 MB) builds in Docker and the game runs on a real console: Chapter 1 is playable with sound at a locked 60 fps
 with the arcade models, at the full picture size (2026-12-22). The tenth
-round (v0.6.0, 2026-12-23) is built, **not tested yet**.
+round is v0.9.0, the first release (2026-12-23): played on the console to the ending, at 58 fps or more in 93% of the seconds.
 
-### To do next (user, 2026-12-23): a v0.9.0 release after more testing
+### To do next: v0.9.1
 
-- [ ] Test the tenth round on the console (`eboot.bin` alone is enough). Checked on a PC only, but for the compiler:
-      - creatures that bend or turn: their parts must not show through each other. The line "vita: the arcade polygons' own
-        programs: on" in `hotd.log` tells that the new shader compiled; `nokeyband.txt` turns the rule off, to compare;
-      - feet on kerbs and steps, and bodies on the ground;
-      - the frame rate in the pause, the Magician's fight in Boss Mode, the continue and game-over screens, the chapter
-        cards and the chapter clear.
-- [ ] Test the ninth round on the console (install the whole VPK, for the app's name). Its list is under "Performance" below:
-      - the Gallery's models, after the intro and after a game. If they are missing: "gallery: memory before the load" in `hotd.log`;
-      - Boss Mode after a game;
-      - Survival and the other modes: L / R reload, the d-pad's left / right change the weapon, Cross takes the lit entry in
-        the pause and the options;
-      - the intro after the start-up pictures, then the menu, which stays; no SEGA logo after the credits card;
-      - the PC chapter card's scratches in one piece;
-      - how long the loading screens last.
+- [ ] The arcade sound: the chainsaw goes on after its owner is killed (not with the PC sound).
+- [ ] The LIFE UP! picture when a scientist gives a first aid kit.
+- [ ] A crash from Chapter 2's end to Chapter 3, playing from the start (2026-12-23 19:32:38, right after the ragdolls' walls;
+      the last figures: heap 156 MB used, 68 free, graphics 57 MB free). Memory is suspected.
+- [ ] Some characters' parts still clip.
+- [ ] The Gallery's interface and controls.
+- [ ] The intro does not play again after a while on the main menu.
+- [ ] No shadows under the characters in Chapter 1's first scene (seen in the Vita's depth mode on a PC).
 - [ ] The README: screenshots, a link to a release once there is one, and a try of its Windows (WSL) steps.
 - [ ] Loading: the first start of a chapter takes ~14 s (the coplanar layers 4.7 s of it, no faster with three workers).
 
@@ -110,7 +104,8 @@ On the console:
       - depth: the Model 2 sorts whole polygons by one corner, and the Vita drew each pixel at its own depth. A creature's
         polygons are now drawn toward their sort keys, at most a fifth of their distance (`kArcVs`, `ArcVertex::key`).
         Pixels unlike Arcade Sort's in three boss fights on a PC: 80,600 before, 18,500 now. The world and the props keep
-        their own depth: doors and consoles, single big polygons, went behind their frames with it.
+        their own depth: doors and consoles, single big polygons, went behind their frames with it. Standing feet keep up
+        to 5.5 units of their pull (without it they sank into the paving).
 
 ## To do (in order)
 
