@@ -10,7 +10,8 @@ round is v0.9.0, the first release (2026-12-23): played on the console to the en
 
 ### v0.9.1
 
-Fixed on 2026-12-23, checked on a PC; **the last form of the chapter change not yet on the console**:
+Fixed on 2026-12-23, checked on a PC; **the last form of the chapter change on the console from
+Chapter 1 to 2 (141 MB of heap in use with the old world gone, 9.5 s), not yet 2 to 3 and 3 to 4**:
 
 - [x] The arcade sound: the chainsaw went on after its owner was killed. `0xA01356` stops it on the board, and `kCuts` missed
       that pair. Also `0xBE5000`, which silences every sound but the songs, did nothing (the elevator's hum ends only by it).
