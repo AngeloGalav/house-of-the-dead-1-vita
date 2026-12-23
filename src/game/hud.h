@@ -121,10 +121,8 @@ public:
     // overhaul: a window narrower than 4:3 letterboxes it, so nothing of the menu leaves the window)
     void drawPicture(const std::vector<uint8_t>& rgba, int w, int h, int windowWidth, int windowHeight)
     {
-#ifdef __vita__
         // Front-end frames do not call drawUnder/draw to reset the upload sequence.
         uploadNext_ = 0;
-#endif
         upload(rgba, w, h, windowWidth, windowHeight, 0.0f, true);
     }
     // blood2: a Remake menu screen composed on the GPU (Frontend::gpuLayers): the backdrop (its source a texture, the
@@ -174,19 +172,21 @@ private:
     TextKept textKept_[5];   // players 1-4's lines, the middle's
     std::vector<uint8_t> textPx_;
     void drawTextLines(const Runtime& rt, int slot, const std::vector<TextLine>& lines, int W, int H, int ww, int wh, float dx);
-    void drawPicture(unsigned tex, int W, int H, int ww, int wh, float dx, bool fit, int wide, int wideW, int row0, int row1);
+    void drawPicture(unsigned tex, int W, int H, int ww, int wh, float dx, bool fit, int wide, int wideW, int row0, int row1,
+                     int tex0 = 0, int tex1 = 0);   // (tex0 .. tex1: the lines the texture holds, when more than row0 .. row1)
     float scoreText(const Runtime& rt, std::vector<uint8_t>& dst, int W, int H, const std::string& s, float x, float y, int sc,
                     int align, const uint8_t rgb[3], bool measure);
     int barRows_ = -1;
     // the arcade 2D layer: one 496 x 384 texture, drawn over the 3D picture
     unsigned program_ = 0, vao_ = 0, texture_ = 0;
-#ifdef __vita__
-    // vita: upload's textures, one for each upload of a frame in order (the last slot for any past it, always sent)
-    struct UploadSlot { unsigned tex = 0; int w = 0, h = 0; std::vector<uint8_t> px; };
-    static constexpr size_t kUploadSlots = 8;
+    // upload's strips (uploadStrips): a slot for each upload of a frame in order (the last for any past it)
+    struct UploadStrip { unsigned tex = 0; bool sent = false; std::array<uint32_t, 4> sum{}; };
+    struct UploadSlot { int w = 0, h = 0; std::vector<UploadStrip> strips; };
+    static constexpr size_t kUploadSlots = 12;
     UploadSlot uploadSlots_[kUploadSlots];
     size_t uploadNext_ = 0;
     bool underDrawn_ = false;
+#ifdef __vita__
     // the arcade 2D layer's usual case (keptOk): Arcade2D::keep's pictures in strips of 64 lines, a texture each (with a
     // line of its neighbours above and below, for the filter), sent when a band in it changed, drawn when it has a pixel
     static constexpr int kStrips = 6;
@@ -233,8 +233,11 @@ private:
     struct PartTex { unsigned tex = 0; uint64_t used = 0; };
     std::map<uint64_t, PartTex> partKept_;   // a part's id -> its texture (kept while used lately: a list scrolled back)
     uint64_t partFrame_ = 0;
-    std::string pauseKey_;                   // drawPause: what pausePx_ shows (drawn again only when it changes)
-    std::vector<uint8_t> pausePx_;
+    std::string pauseKey_;                   // drawPause: what pauseTex_ shows (made again only when it changes)
+    unsigned pauseTex_ = 0;
+    int pauseRow0_ = 0, pauseRow1_ = 0;      // the 640 x 480 picture's rows it holds
+    void sendPausePicture();
+    void drawPausePicture(int ww, int wh);
     std::vector<unsigned> partTex_;          // the focus / hover / help parts' textures
     std::vector<unsigned> animTex_;          // regallery: the Remake Gallery's fading parts (RemakeLayers::anim)
     uint64_t animGen_ = ~0ull;
@@ -272,6 +275,9 @@ private:
     // wide2d (the chapter clear's wall): a tiling W x H picture extended to wideW with its own tile (false: no period)
     bool tileExtend(const std::vector<uint8_t>& pic, int W, int H, int ww, int wh, int wideW, bool sidesOnly);
     std::vector<uint8_t> layerTiles_, wideBg_, wideTop_, wideExt_;
+    std::array<uint32_t, 4> extSum_{};   // tileExtend's last picture and sizes, and the width it made (0: no tile found)
+    std::array<int, 5> extSize_{};
+    int extW_ = 0;
     void pcFadeDraw(float level, int ww, int wh);
     void fillRect(const uint8_t rgb[3], int ww, int wh, int y0, int y1);   // window rows y0..y1 (top 0), opaque
     // widescreen: the window outside the 4:3 screen black (a 4:3 card; grey 1: white); sides: bit 0 the left, bit 1 the right

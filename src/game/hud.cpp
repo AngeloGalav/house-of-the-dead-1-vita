@@ -15,6 +15,9 @@
 
 #include <algorithm>
 #include <array>
+#ifdef __ARM_NEON
+#include <arm_neon.h>
+#endif
 #include <cctype>
 #include <chrono>
 #include <cmath>
@@ -162,6 +165,50 @@ bool Hud::init(std::string& err)
     gl::GenTextures(1, &texture_);
     return true;
 }
+
+namespace {
+// a picture's sum (four 32-bit lanes, every step of a lane one to one: a single changed pixel always changes it) and
+// whether any pixel of it shows (alpha)
+struct PictureSum { std::array<uint32_t, 4> sum; bool any; };
+PictureSum pictureSum(const uint8_t* px, size_t pixels)
+{
+    PictureSum r{{0x9E3779B9u, 0x7F4A7C15u, 0x85EBCA77u, 0xC2B2AE3Du}, false};
+    size_t i = 0;
+    uint32_t seen = 0;
+#ifdef __ARM_NEON
+    uint32x4_t h = vld1q_u32(r.sum.data()), all = vdupq_n_u32(0);
+    const uint32x4_t mul = vdupq_n_u32(0x9E3779B1u);
+    for (; i + 4 <= pixels; i += 4) {
+        if ((i & 15) == 0) __builtin_prefetch(px + i * 4 + 256);
+        const uint32x4_t v = vreinterpretq_u32_u8(vld1q_u8(px + i * 4));
+        all = vorrq_u32(all, v);
+        h = vmulq_u32(veorq_u32(h, v), mul);
+        h = veorq_u32(h, vshrq_n_u32(h, 15));
+    }
+    vst1q_u32(r.sum.data(), h);
+    const uint32x2_t o = vorr_u32(vget_low_u32(all), vget_high_u32(all));
+    seen = vget_lane_u32(o, 0) | vget_lane_u32(o, 1);
+#endif
+    for (; i < pixels; ++i) {
+        uint32_t v, &h1 = r.sum[i & 3];
+        std::memcpy(&v, px + i * 4, 4);
+        seen |= v;
+        h1 = (h1 ^ v) * 0x9E3779B1u, h1 ^= h1 >> 15;
+    }
+    r.any = (seen & 0xFF000000u) != 0;
+    return r;
+}
+// upload in strips: always on the Vita; HOTD_UPLOAD_STRIPS=1 on a PC, to compare the pictures
+bool uploadStrips()
+{
+#ifdef __vita__
+    return true;
+#else
+    static const bool on = std::getenv("HOTD_UPLOAD_STRIPS") != nullptr;
+    return on;
+#endif
+}
+} // namespace
 
 // the arcade's 2D layer (priority cells: over the 3D picture) where the 496 x 384 screen lies in the window: the
 // view fits the screen's height (GameView::fromArcade), centred
@@ -432,12 +479,16 @@ void Hud::translucent2D(const Runtime& rt, const uint8_t* tiles, bool high, std:
         markMask_.size() < size_t(W) * H * 4)
         return;
     const uint8_t* m = markMask_.data();
+    std::vector<uint8_t> marked(size_t(H) + 2, 0);   // (the lines with a mark, from line -1)
+    for (int y = 0; y < H; ++y) marked[size_t(y) + 1] = pictureSum(m + size_t(y) * W * 4, size_t(W)).any;
     auto mark = [&](int x, int y) { return x >= 0 && y >= 0 && x < W && y < H && m[(size_t(y) * W + x) * 4 + 3] != 0; };
     for (int k = 0; k < n; ++k) {
         std::vector<uint8_t>& px = *pics[k];
         if (px.size() < size_t(W) * H * 4)
             continue;
-        for (int y = 0; y < H; ++y)
+        for (int y = 0; y < H; ++y) {
+            if (!marked[size_t(y)] && !marked[size_t(y) + 1] && !marked[size_t(y) + 2])
+                continue;
             for (int x = 0; x < W; ++x) {
                 const size_t o = (size_t(y) * W + size_t(x)) * 4;
                 uint8_t* d = &px[o];
@@ -464,6 +515,7 @@ void Hud::translucent2D(const Runtime& rt, const uint8_t* tiles, bool high, std:
                     d[c] = uint8_t((int(pa[c]) + int(pb[c]) + 1) / 2);
                 d[3] = 128;
             }
+        }
     }
 }
 
@@ -871,9 +923,7 @@ bool Hud::composeEs(const Runtime& rt, const uint8_t* tiles, bool high, unsigned
 bool Hud::drawUnder(const Runtime& rt, int ww, int wh, const float clear[3])
 {
     VITA_PERF_SCOPE(HudUnder);
-#ifdef __vita__
     uploadNext_ = 0, underDrawn_ = true;   // (the frame's uploads start here, draw() goes on with them)
-#endif
     port::Mem& mem = rt.mem;
     // pcsparks (2026-10-16): the PC's game-over route map (mode 5 sub-modes 2 / 3): the walker (game_over_walker_task,
     // THOTD.EXE 0x4B1448 -> body_draw) shows over the map's opaque picture (real PC pcpolish2\gameover t03351-t03465:
@@ -917,40 +967,45 @@ void Hud::upload(const std::vector<uint8_t>& rgba, int W, int H, int ww, int wh,
 {
     if (W <= 0 || H <= 0 || rgba.size() < size_t(W) * size_t(H) * 4)
         return;
-#ifdef __vita__
-    // vita (docs/vita.md): the frame's uploads in order, each with a texture of its own: a picture the same as the one
-    // sent in its place the frame before is not sent again (the HUD sent two or three whole pictures a frame, ~1.5 MB,
-    // most of them unchanged)
-    const size_t n = std::min(uploadNext_++, kUploadSlots - 1);
-    UploadSlot& slot = uploadSlots_[n];
-    if (!slot.tex)
-        gl::GenTextures(1, &slot.tex);
-    const size_t bytes = size_t(W) * size_t(H) * 4;
-    const unsigned tex = slot.tex;
-    gl::BindTexture(gl::TEXTURE_2D, tex);
-    // (sent whole: vitaGL's glTexSubImage2D on a texture drawn in the last frames first copies all of it, read back from
-    // the GPU's memory, which the CPU reads uncached)
-    if (n == kUploadSlots - 1 || slot.w != W || slot.h != H || slot.px.size() != bytes ||
-        std::memcmp(slot.px.data(), rgba.data(), bytes) != 0) {
-        gl::PixelStorei(gl::UNPACK_ALIGNMENT, 1);
-        gl::TexImage2D(gl::TEXTURE_2D, 0, gl::RGBA8, W, H, 0, gl::RGBA, gl::UNSIGNED_BYTE, rgba.data());
-        slot.w = W, slot.h = H;
-        if (n < kUploadSlots - 1)
-            slot.px.assign(rgba.begin(), rgba.begin() + std::ptrdiff_t(bytes));
-        else
-            slot.px.clear();
+    if (uploadStrips()) {
+        // vita (docs/vita.md): the frame's uploads in order, each in strips of 64 lines with a texture each (and a line of
+        // its neighbours above and below, for the filter): a strip with nothing in it is neither sent nor drawn, one the
+        // same as in its place the frame before is not sent again. One read of the picture tells both. (The HUD compared
+        // whole pictures with copies of them, ~25 ms each even when nothing had changed)
+        UploadSlot& slot = uploadSlots_[std::min(uploadNext_++, kUploadSlots - 1)];
+        constexpr int kLines = 64;
+        const size_t count = size_t((H + kLines - 1) / kLines);
+        if (slot.w != W || slot.h != H) {
+            for (UploadStrip& t : slot.strips) t.sent = false;
+            if (slot.strips.size() < count) slot.strips.resize(count);
+            slot.w = W, slot.h = H;
+        }
+        for (size_t n = 0; n < count; ++n) {
+            const int y0 = int(n) * kLines, y1 = std::min(H, y0 + kLines), t0 = std::max(0, y0 - 1), t1 = std::min(H, y1 + 1);
+            const uint8_t* const px = rgba.data() + size_t(t0) * size_t(W) * 4;
+            const PictureSum sum = pictureSum(px, size_t(W) * size_t(t1 - t0));
+            if (!sum.any) continue;
+            UploadStrip& t = slot.strips[n];
+            if (!t.tex) gl::GenTextures(1, &t.tex);
+            if (!t.sent || t.sum != sum.sum) {
+                gl::BindTexture(gl::TEXTURE_2D, t.tex);
+                gl::PixelStorei(gl::UNPACK_ALIGNMENT, 1);
+                gl::TexImage2D(gl::TEXTURE_2D, 0, gl::RGBA8, W, t1 - t0, 0, gl::RGBA, gl::UNSIGNED_BYTE, px);
+                t.sum = sum.sum, t.sent = true;
+            }
+            drawPicture(t.tex, W, H, ww, wh, dx, fit, wide, wideW, y0, y1, t0, t1);
+        }
+        return;
     }
-#else
-    const unsigned tex = texture_;
     gl::BindTexture(gl::TEXTURE_2D, texture_);
     gl::PixelStorei(gl::UNPACK_ALIGNMENT, 1);
     gl::TexImage2D(gl::TEXTURE_2D, 0, gl::RGBA8, W, H, 0, gl::RGBA, gl::UNSIGNED_BYTE, rgba.data());
-#endif
-    drawPicture(tex, W, H, ww, wh, dx, fit, wide, wideW, 0, H);
+    drawPicture(texture_, W, H, ww, wh, dx, fit, wide, wideW, 0, H);
 }
 
 // upload's drawing: the texture tex holds rows [row0, row1) of the W x H picture (all of them, or a band of text)
-void Hud::drawPicture(unsigned tex, int W, int H, int ww, int wh, float dx, bool fit, int wide, int wideW, int row0, int row1)
+void Hud::drawPicture(unsigned tex, int W, int H, int ww, int wh, float dx, bool fit, int wide, int wideW, int row0, int row1,
+                      int tex0, int tex1)
 {
     gl::BindTexture(gl::TEXTURE_2D, tex);
     const float s = fit ? std::min(float(ww) / float(W), float(wh) / float(H)) : float(wh) / float(H);
@@ -984,14 +1039,16 @@ void Hud::drawPicture(unsigned tex, int W, int H, int ww, int wh, float dx, bool
     gl::UseProgram(program_);
     const float by = y0 + float(H - row1) * s, bh = float(row1 - row0) * s;   // (from the window's bottom)
     gl::Uniform4f(uRect_, -1.0f + 2.0f * x0 / float(ww), -1.0f + 2.0f * by / float(wh), 2.0f * pw / float(ww), 2.0f * bh / float(wh));
-    if (widened)
-        gl::Uniform4f(uUV_, u0, u1, 1.0f, 0.0f);
+    const bool part = tex1 > tex0;   // (the texture holds the lines tex0 .. tex1 - 1, not just the drawn ones)
+    const float v0 = part ? float(row1 - tex0) / float(tex1 - tex0) : 1.0f, v1 = part ? float(row0 - tex0) / float(tex1 - tex0) : 0.0f;
+    if (widened || part)
+        gl::Uniform4f(uUV_, u0, u1, v0, v1);
     gl::ActiveTexture(gl::TEXTURE0);
     gl::BindTexture(gl::TEXTURE_2D, tex);
     gl::BindVertexArray(vao_);
     gl::DrawArrays(gl::TRIANGLE_STRIP, 0, 4);
     gl::BindVertexArray(0);
-    if (widened)
+    if (widened || part)
         gl::Uniform4f(uUV_, 0.0f, 1.0f, 1.0f, 0.0f);
     gl::Disable(gl::BLEND);
     gl::Enable(gl::DEPTH_TEST);
@@ -1083,6 +1140,14 @@ bool Hud::tileExtend(const std::vector<uint8_t>& pic, int W, int H, int ww, int 
 {
     if (pic.size() != size_t(W) * H * 4)
         return false;
+    // (kept while the picture is the same: found and made again every frame before)
+    const PictureSum sum = pictureSum(pic.data(), size_t(W) * size_t(H));
+    const std::array<int, 5> size = {W, H, wh, wideW, sidesOnly ? 1 : 0};
+    if (extSum_ == sum.sum && extSize_ == size) {
+        if (extW_ > W) upload(wideExt_, extW_, H, ww, wh, 0.0f, false, 3, wideW);
+        return extW_ > 0;
+    }
+    extSum_ = sum.sum, extSize_ = size, extW_ = 0;
     const uint32_t* const src = reinterpret_cast<const uint32_t*>(pic.data());
     const int pw = tilePeriod(src, W, H, false), ph = tilePeriod(src, W, H, true);
     if (!pw)
@@ -1090,6 +1155,7 @@ bool Hud::tileExtend(const std::vector<uint8_t>& pic, int W, int H, int ww, int 
     // the extension in the picture's own pixels: E columns a side (the window's wideW at the picture's scale)
     const float s = float(wh) / float(H);
     const int E = std::max(0, int(std::ceil((float(wideW) / s - float(W)) / 2.0f)));
+    extW_ = W + 2 * E;
     if (E == 0)
         return true;
     const int WE = W + 2 * E;
@@ -1247,6 +1313,17 @@ const Hud::PcTex& Hud::pcTexture(int id, bool half)
     return t;
 }
 
+// the PC's 2D as the GPU's quads (drawPcOps) instead of a picture composed by the CPU
+static bool pcQuads()
+{
+#ifdef __vita__
+    return true;
+#else
+    static const bool on = std::getenv("HOTD_PC_2D_QUADS") != nullptr;   // (testing)
+    return on;
+#endif
+}
+
 // the sprites of one of drawPc2D's canvases, where upload() would have put the canvas (wideW: stretched across it)
 void Hud::drawPcOps(int target, int ww, int wh, float dx, int wideW)
 {
@@ -1307,11 +1384,7 @@ void Hud::drawPc2D(const Runtime& rt, int ww, int wh)
             pcSprites_.setTint(kind == 2 ? 1 : 2, c);
     };
     port::Mem& mem = rt.mem;
-#ifdef __vita__
-    static const bool quads = true;
-#else
-    static const bool quads = std::getenv("HOTD_PC_2D_QUADS") != nullptr;   // (testing)
-#endif
+    const bool quads = pcQuads();
     // (Rainbow Blood's colours and the name entry's scaled letters are made on the CPU)
     const bool gpu = quads && !rbOn && !(rt.name_entry_active() && !rt.pcNameModels.empty());
     if (!gpu) rgba_.assign(size_t(W) * H * 4, 0);
@@ -1920,7 +1993,10 @@ void Hud::drawBossClock(const Runtime& rt, int ww, int wh)
     if (!pcSprites_.loaded())
         return;
     const int W = assets::PcSprites::kWidth, H = assets::PcSprites::kHeight;
-    rgba_.assign(size_t(W) * H * 4, 0);
+    // (vita: its hundredths change every frame: a whole picture composed, compared and sent for them took ~24 ms)
+    const bool quads = pcQuads();
+    if (quads) pcOps_.clear();
+    else rgba_.assign(size_t(W) * H * 4, 0);
     int cell = 0;
     for (int d = 0; d < 10; ++d)
         cell = std::max(cell, pcSprites_.width(0xAC + d));
@@ -1934,11 +2010,15 @@ void Hud::drawBossClock(const Runtime& rt, int ww, int wh)
     int x = (W - total) / 2;
     for (char c : t) {
         const int g = c >= '0' && c <= '9' ? 0xAC + (c - '0') : c == ':' ? 0xB6 : 0;
-        if (g != 0 && pcSprites_.width(g) != 0)
-            pcSprites_.draw(rgba_, g, x + (c == ':' ? 0 : (cell - pcSprites_.width(g)) / 2), 0x1B8);
+        if (g != 0 && pcSprites_.width(g) != 0) {
+            const int gx = x + (c == ':' ? 0 : (cell - pcSprites_.width(g)) / 2);
+            if (quads) pcOps_.push_back({0, g, gx, 0x1B8, 0, 0, W, H, 0});
+            else pcSprites_.draw(rgba_, g, gx, 0x1B8);
+        }
         x += widthOf(c);
     }
-    upload(rgba_, W, H, ww, wh);
+    if (quads) drawPcOps(0, ww, wh, 0.0f, 0);
+    else upload(rgba_, W, H, ww, wh);
 }
 
 // lang: the subtitle table (G::voice_subtitles, 96 bytes an event: line 1 at +1, line 2 at +0x31) read from the
@@ -2020,6 +2100,34 @@ void Hud::drawSubtitles(const std::vector<std::string>& lines, int ww, int wh)
     upload(subRgba_, W, H, ww, wh);
 }
 
+// the pause's picture (rgba_) into a texture of its own, only the rows with something on them; it is then drawn as it
+// is until the menu changes (vita: upload() compared the whole 640 x 480 picture with the last one every frame, ~25 ms)
+void Hud::sendPausePicture()
+{
+    const int W = assets::PcSprites::kWidth, H = assets::PcSprites::kHeight;
+    auto empty = [&](int y) {
+        const uint8_t* p = &rgba_[size_t(y) * W * 4];
+        for (int x = 0; x < W; ++x)
+            if (p[x * 4 + 3]) return false;
+        return true;
+    };
+    int a = 0, b = H;
+    while (a < b && empty(a)) ++a;
+    while (b > a && empty(b - 1)) --b;
+    pauseRow0_ = std::max(a - 1, 0), pauseRow1_ = std::min(b + 1, H);   // (an empty line each side, for the filter)
+    if (!pauseTex_)
+        gl::GenTextures(1, &pauseTex_);
+    gl::BindTexture(gl::TEXTURE_2D, pauseTex_);
+    gl::PixelStorei(gl::UNPACK_ALIGNMENT, 1);
+    gl::TexImage2D(gl::TEXTURE_2D, 0, gl::RGBA8, W, pauseRow1_ - pauseRow0_, 0, gl::RGBA, gl::UNSIGNED_BYTE,
+                   &rgba_[size_t(pauseRow0_) * W * 4]);
+}
+
+void Hud::drawPausePicture(int ww, int wh)
+{
+    drawPicture(pauseTex_, assets::PcSprites::kWidth, assets::PcSprites::kHeight, ww, wh, 0.0f, false, 0, 0, pauseRow0_, pauseRow1_);
+}
+
 void Hud::drawPause(int selection, int ww, int wh)
 {
     auto glyph = [](char c, uint32_t flags) -> int {
@@ -2051,8 +2159,8 @@ void Hud::drawPause(int selection, int ww, int wh)
     if (!asText) {   // (the PC's letters with their edge take a while to draw: only when the menu changed)
         std::string key = std::to_string(selection);
         for (const std::string& l : L) key += "|" + l;
-        if (key == pauseKey_ && !pausePx_.empty()) {
-            upload(pausePx_, assets::PcSprites::kWidth, assets::PcSprites::kHeight, ww, wh);
+        if (key == pauseKey_ && pauseTex_) {
+            drawPausePicture(ww, wh);
             return;
         }
         pauseKey_ = key;
@@ -2132,8 +2240,8 @@ void Hud::drawPause(int selection, int ww, int wh)
                 x += pcSprites_.width(glyph(c, 0x2000000)) + 1;
             }
         }
-        pausePx_ = rgba_;
-        upload(rgba_, W, H, ww, wh);
+        sendPausePicture();
+        drawPausePicture(ww, wh);
         return;
     }
     pauseRects_.push_back({230.0f, 244.0f, 410.0f, 270.0f});   // (the PC's two rows: as main.cpp had them)
@@ -2155,8 +2263,8 @@ void Hud::drawPause(int selection, int ww, int wh)
             x += pcSprites_.width(g) + 1;
         }
     }
-    pausePx_ = rgba_;
-    upload(rgba_, W, H, ww, wh);
+    sendPausePicture();
+    drawPausePicture(ww, wh);
 }
 
 namespace {
@@ -3250,11 +3358,9 @@ int Hud::endingCard(const Runtime& rt, int W, int H) const
 void Hud::draw(const Runtime& rt, int ww, int wh, const float aim[4][2], bool showDebug, const std::vector<std::string>& debug)
 {
     VITA_PERF_SCOPE(Hud);
-#ifdef __vita__
     if (!underDrawn_)
         uploadNext_ = 0;   // (no drawUnder this frame: the frame's uploads start here)
     underDrawn_ = false;
-#endif
     const int scale = wh >= 720 && ww >= 1280 ? 3 : 2;
     // ch2video: widescreen: while the chapter card shows (kind177_chapter_card: evt_clrgfst_flags bit 0x20) the window
     // outside the 4:3 screen stays black, as in 4:3. The card covers the 496 x 384 screen only; Chapter 2's world is

@@ -143,13 +143,13 @@ struct Hash {
 };
 } // namespace
 
-const Arcade2D::Kept& Arcade2D::keep(const uint8_t* tileRam, const uint8_t* charRam, const uint8_t* palette, bool high,
-                                     const uint8_t* side)
+namespace {
+// k's pictures of these registers: the bands whose inputs changed drawn again (want, count: composeInto's)
+void refresh(Arcade2D::Kept& k, const uint8_t* tileRam, const uint8_t* charRam, const uint8_t* palette, bool high,
+             const uint8_t* side, int want, int count)
 {
-    static Kept all[4];
+    constexpr int kBands = Arcade2D::kBands;
     static uint32_t stamp = 0;
-    Kept& k = all[(high ? 1 : 0) + (side ? 2 : 0)];
-    const int count = side ? 3 : 1;
     uint64_t palHash[256];
     bool palKnown[256] = {};
     const uint16_t pri = high ? 0x8000 : 0;
@@ -193,7 +193,7 @@ const Arcade2D::Kept& Arcade2D::keep(const uint8_t* tileRam, const uint8_t* char
             continue;
         k.hash[b] = h.value();
         bool any[3] = {};
-        composeInto(tileRam, charRam, palette, high, side, side ? -1 : 0, out, any, count, b * 8, b * 8 + 8);
+        composeInto(tileRam, charRam, palette, high, side, want, out, any, count, b * 8, b * 8 + 8);
         ++stamp;
         for (int n = 0; n < count; ++n)
             k.pic[n].bandAny[b] = any[n], k.pic[n].stamp[b] = stamp;
@@ -204,23 +204,59 @@ const Arcade2D::Kept& Arcade2D::keep(const uint8_t* tileRam, const uint8_t* char
         for (int b = 0; b < kBands; ++b)
             k.pic[n].any |= k.pic[n].bandAny[b];
     }
+}
+} // namespace
+
+const Arcade2D::Kept& Arcade2D::keep(const uint8_t* tileRam, const uint8_t* charRam, const uint8_t* palette, bool high,
+                                     const uint8_t* side)
+{
+    static Kept all[4];
+    Kept& k = all[(high ? 1 : 0) + (side ? 2 : 0)];
+    refresh(k, tileRam, charRam, palette, high, side, side ? -1 : 0, side ? 3 : 1);
     return k;
 }
 
 bool Arcade2D::compose(const uint8_t* tileRam, const uint8_t* charRam, const uint8_t* palette, bool high,
                        std::vector<uint8_t>& rgba, const uint8_t* side, int want)
 {
-    std::vector<uint8_t>* out[1] = {&rgba};
-    bool any[1] = {false};
-    composeInto(tileRam, charRam, palette, high, side, side ? want : 0, out, any, 1);
-    return any[0];
+    // the last pictures asked for are kept, told apart by where their registers lie and the layers that are on: a screen
+    // that composes several a frame (a chapter card's layers, the hit marks, a seat's signs) draws again only the bands
+    // that changed (whole pictures every frame: the Vita's 11 fps on the game-over screen)
+    struct Entry {
+        const uint8_t *tiles = nullptr, *side = nullptr;
+        int want = 0, on = 0;
+        bool high = false;
+        uint64_t used = 0;
+        Kept kept;
+    };
+    static Entry entries[8];
+    static uint64_t clock = 0;
+    if (!side) want = 0;
+    int on = 0;
+    for (uint32_t l = 0; l < 4; ++l) on |= (rd16(tileRam, 0xA008 + 2 * l) & 0x8000) ? 0 : 1 << l;
+    Entry* e = &entries[0];
+    for (Entry& x : entries) {
+        if (x.kept.valid && x.tiles == tileRam && x.side == side && x.want == want && x.on == on && x.high == high) {
+            e = &x;
+            break;
+        }
+        if (x.used < e->used) e = &x;
+    }
+    if (e->tiles != tileRam || e->side != side || e->want != want || e->on != on || e->high != high) e->kept.valid = false;
+    e->tiles = tileRam, e->side = side, e->want = want, e->on = on, e->high = high, e->used = ++clock;
+    refresh(e->kept, tileRam, charRam, palette, high, side, want, 1);
+    const Kept::Pic& pic = e->kept.pic[0];
+    rgba.resize(size_t(kWidth) * kHeight * 4);
+    std::memcpy(rgba.data(), pic.rgba.data(), rgba.size());
+    return pic.any;
 }
 
 void Arcade2D::composeSides(const uint8_t* tileRam, const uint8_t* charRam, const uint8_t* palette, bool high,
                             const uint8_t* side, std::vector<uint8_t> (&rgba)[3], bool (&any)[3])
 {
-    std::vector<uint8_t>* out[3] = {&rgba[0], &rgba[1], &rgba[2]};
-    composeInto(tileRam, charRam, palette, high, side, -1, out, any, 3);
+    const Kept& k = keep(tileRam, charRam, palette, high, side);
+    for (int n = 0; n < 3; ++n)
+        rgba[n] = k.pic[n].rgba, any[n] = k.pic[n].any;
 }
 
 } // namespace hotd::assets
