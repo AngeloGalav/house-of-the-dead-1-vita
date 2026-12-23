@@ -47,6 +47,9 @@ if [ "${1:-}" = gldebug ]; then BUILD=build-vita-gldebug EXTRA=-DHOTD_VITA_GLDEB
     fi
 done
 
+mkdir -p "$BUILD"
+STAMP=$BUILD/.build-started
+touch "$STAMP"
 run bash -c "
 set -e
 if [ ! -f $BUILD/CMakeCache.txt ]; then
@@ -58,3 +61,13 @@ if [ ! -f $BUILD/CMakeCache.txt ]; then
 fi
 cmake --build $BUILD --parallel $JOBS $*
 "
+
+# a source saved while the build ran: objects made before it was saved can be newer than it, and ninja then takes them as
+# up to date (a class seen with two layouts: the game crashed at its start). Marked as changed, so the next build makes
+# them again
+late=$(find src CMakeLists.txt -type f -newer "$STAMP")
+if [ -n "$late" ]; then
+    printf '%s\n' "$late" | xargs -d '\n' touch
+    printf 'error: changed while the build ran, so this build may be broken; run it again:\n%s\n' "$late" >&2
+    exit 1
+fi

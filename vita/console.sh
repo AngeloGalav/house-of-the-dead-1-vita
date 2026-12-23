@@ -60,7 +60,7 @@ vpk)
 install)
     [ -f "$BUILD/eboot.bin" ] || { echo "no eboot.bin: run vita/build.sh first" >&2; exit 1; }
     need_ftp
-    curl -sS --connect-timeout 5 "$URL/ux0:/app/" | grep -q "$TITLE" || { echo "$TITLE is not installed: the first time needs the VPK ($0 vpk)" >&2; exit 1; }
+    curl -sS --connect-timeout 5 "$URL/ux0:/app/" | grep "$TITLE" >/dev/null || { echo "$TITLE is not installed: the first time needs the VPK ($0 vpk)" >&2; exit 1; }
     companion=""
     if send destroy; then companion=1; sleep 2; fi
     ftp -T "$BUILD/eboot.bin" "$URL/ux0:/app/$TITLE/eboot.bin"
@@ -68,7 +68,8 @@ install)
     ftp "$URL/ux0:/app/$TITLE/eboot.bin" -o "$back"
     cmp -s "$BUILD/eboot.bin" "$back" || { echo "eboot.bin on the console differs: run install again" >&2; exit 1; }
     echo "eboot.bin installed and read back"
-    [ -n "$companion" ] && send "launch $TITLE" && echo "game started"
+    # (never started from here: the player starts it, or "run")
+    [ -z "$companion" ] || echo "the game was closed if it was running: start it on the console"
     ;;
 data)
     SRC=${2:-$BUILD/data/hotd-rewrithe}
