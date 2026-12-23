@@ -44,9 +44,6 @@ The [README](https://github.com/AngeloGalav/house-of-the-dead-1-vita#install) ha
 ## Known issues
 
 - Some characters have parts of their geometry that clip.
-- The new chapter change is confirmed on a Vita from Chapter 1 to Chapter 2. The later ones (2 to 3, 3 to 4) use the same code, but were only tested on a PC so far. If the game crashes on a loading screen between chapters, please open an issue. Chapter Select starts any chapter directly.
-- The first start of a chapter takes about 14 seconds.
-- Left out on the Vita: co-op, online play, The Typing of the Dead 0, texture packs, the CRT filter, and the Chinese, Japanese, Korean, Arabic and Hebrew languages.
 
 If it crashes, open an issue with `vita_boot.txt`, `stderr.txt` and `settings/hotd.log` from `ux0:data/hotd-rewrithe/`. Never attach game files.
 
