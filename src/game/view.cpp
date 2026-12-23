@@ -1376,6 +1376,7 @@ void GameView::draw(const Runtime& rt, int width, int height, const FrameSnapsho
             static const bool pcPull = std::getenv("HOTD_PC_FLOOR_PULL") != nullptr;
             const bool pcModel = d.stage->source == Source::PC && !pcPull;
             d.floorPull = d.decal || dm.shadow ? 2 : pcModel ? 0 : 1;
+            d.creature = dm.body != 0 && d.floorPull == 1;
             if (d.floorPull == 1) {
                 // only a model that stands (its bounds reach 6+ units over the floor): a body lying on the ground (the
                 // first researcher, event 0, holding the photograph: his arm and hand are all within 3 units of the

@@ -669,9 +669,11 @@ const char* const kArcFsNeedles[] = {"//vita: arcade fs", nullptr};
 const char* const kPcFsNeedles[] = {"//vita: pc fs", nullptr};
 const char* const kPcCutNeedles[] = {"//vita: pc cut fs", nullptr};
 const char* const kArcCutNeedles[] = {"//vita: arcade cut fs", nullptr};
-const char* const kArcAttribs[] = {"aPos", "aUV", "aNrm", "aRect", "aBits", "aCol", "aPal", "aPlane", nullptr};
+const char* const kArcAttribs[] = {"aPos", "aUV", "aNrm", "aRect", "aBits", "aCol", "aPal", "aPlane",
+                                   "aKeyA", "aKeyB", "aKeyC", nullptr};
 const char* kArcVs =
     "void main(float3 aPos, float2 aUV, float3 aNrm, float4 aRect, float4 aBits, float4 aCol, float aPal, float aPlane,\n"
+    "    float4 aKeyA, float4 aKeyB, float4 aKeyC,\n"
     "    uniform float4 uI[20], uniform float4 uM2[32],\n"
     "    out float4 oPos : POSITION, out float4 v0 : TEXCOORD0, out float4 v1 : TEXCOORD1, out float4 v2 : TEXCOORD2)\n"
     "{\n"
@@ -690,20 +692,48 @@ const char* kArcVs =
     "    float layer = aBits.z;\n"
     "    float dist = max(length(pos.xyw * uI[11].xyz), 0.000001);\n"
     "    float pull = 0.0;\n"
-    "    if (uI[13].x > 0.5) {\n"
+    // (a creature's polygon with a sort key, below: its standing feet need no pull, the key does what that stood in for)
+    "    float keyed = uI[18].z > 0.0 ? aKeyB.w : 0.0;\n"
+    "    float rule = uI[13].x;\n"
+    "    if (keyed > 0.5) rule = rule < 1.5 ? 0.0 : rule;\n"
+    "    if (rule > 0.5) {\n"
     "        float wy = dot(uI[5], p) + uI[10].w;\n"
     "        float low = uI[13].y + 3.0;\n"
-    "        if (wy < low || uI[13].x > 2.5) {\n"
-    "            float w = uI[13].x > 2.5 ? 1.0 : clamp((low - wy) / 1.5, 0.0, 1.0);\n"
+    "        if (wy < low || rule > 2.5) {\n"
+    "            float w = rule > 2.5 ? 1.0 : clamp((low - wy) / 1.5, 0.0, 1.0);\n"
     "            pull = min(uI[13].z / max(abs(dot(uI[5], p)) / dist, 0.1), uI[13].w) * w;\n"
-    "        } else if (uI[13].x > 1.5) {\n"
+    "        } else if (rule > 1.5) {\n"
     "            float nn = dot(nrm, nrm);\n"
     "            if (nn > 0.000001) pull = min(0.3 / max(abs(facing) * rsqrt(nn) / dist, 0.1), 3.0);\n"
     "        }\n"
     "    }\n"
     "    pull += layer * uI[11].w - uI[12].x;\n"
     "    float k = 1.0 - min(pull, dist * 0.5) / dist;\n"
-    "    pos.z += uI[12].y * (1.0 / k - 1.0) - (uI[12].z + layer * uI[12].w) * pos.w;\n"
+    "    float nearer = (uI[12].z + layer * uI[12].w) * pos.w;\n"
+    "    pos.z += uI[12].y * (1.0 / k - 1.0) - nearer;\n"
+    // Model 2 sorts whole polygons, each at its nearest or farthest corner, and its creatures are built for it: a limb's
+    // end lies inside the next part, and shows through it with a depth a pixel. So a creature's polygons are drawn at
+    // those keys as far as the band allows, as renderer.cpp's KEY_BAND_FLAT (the same rule, to be tried on a PC): the key
+    // rounded as the board's, equal ones apart by their order, one share of the way that moves no corner past the band
+    "    if (keyed > 0.5) {\n"
+    "        float3 toW = uI[3].xyz * (aKeyA.w / 524272.0);\n"
+    "        float4 cz = float4(0.0, dot(toW, aKeyA.xyz), dot(toW, aKeyB.xyz), dot(toW, aKeyC.xyz)) + pos.w;\n"
+    "        float lo = min(min(cz.x, cz.y), min(cz.z, cz.w)), hi = max(max(cz.x, cz.y), max(cz.z, cz.w));\n"
+    "        if (lo > 0.001) {\n"
+    "            float kz = keyed < 1.5 ? lo : hi;\n"
+    "            if (kz >= 4.0) {\n"
+    "                float ex = exp2(floor(log2(kz)));\n"
+    "                float st = ex / 4096.0;\n"
+    "                float tie = (uI[19].w + aKeyC.w / 256.0) / 128.0;\n"
+    "                kz = floor((kz - ex) / st + 0.5) * st + ex - 0.5 * st + st * (1.0 - tie) * 0.98;\n"
+    "            }\n"
+    "            float ik = keyed > 2.5 ? 0.0 : 1.0 / kz;\n"
+    "            float f = min(1.0, min(uI[18].z / max(hi * ik - 1.0, 0.000001), uI[18].w / max(1.0 - lo * ik, 0.000001)));\n"
+    "            float iw = 1.0 / pos.w;\n"
+    "            float depth = 1.0 / (iw + (ik - iw) * f) + pos.w * (k - 1.0);\n"
+    "            pos.z = (uI[19].z + uI[12].y / max(depth, 0.001)) * pos.w - nearer;\n"
+    "        }\n"
+    "    }\n"
     "    if (facing < 0.0 && aBits.w < uI[19].x) pos = float4(0.0, 0.0, -2.0, 1.0);\n"
     "    oPos = pos;\n"
     // Model 2's light table (MAME geo_parse_*); every corner has the polygon's normal

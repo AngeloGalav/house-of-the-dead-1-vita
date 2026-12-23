@@ -223,6 +223,7 @@ private:
         uint8_t bits[4], col[4];
         uint16_t pal, pad;
         float plane;
+        int16_t key[3][4];   // the polygon's other corners from this one, their unit, its sort, its place (arcVertices)
     };
     static void arcVertices(const Vertex* v, size_t n, std::vector<ArcVertex>& out);   // (added at out's end)
     static void arcLayout();
@@ -240,7 +241,7 @@ private:
     ArcProgram arc_[4];                      // the solid polygons', the ones with see-through texels; the PC models' two
     bool arcOk_ = false;
     void initArc();
-    void arcItem(const DrawItem& it, const GpuSet& s, const RenderOptions& opt, float out[20][4]) const;
+    void arcItem(const DrawItem& it, size_t place, const GpuSet& s, const RenderOptions& opt, float out[20][4]) const;
     float arcVp_[16] = {}, arcEye_[3] = {}, arcFwd_[3] = {}, arcScale_[2] = {}, arcNear_ = 1.0f;   // (this draw's camera)
 #endif
     std::map<const StageData*, GpuStage> stages_;

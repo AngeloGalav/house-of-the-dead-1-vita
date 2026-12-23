@@ -196,6 +196,7 @@ struct DrawItem {
     float depthBias = 0;                     // clip-space z pulled toward the camera (x w): decals on coplanar world surfaces
     float floorY = 0;                        // polish2: feet near this world height drawn over the ground (floorPull)
     uint8_t floorPull = 0;                   // 1: a model's feet (a 2.2-unit dip), 2: a floor decal (0.3)
+    bool creature = false;                   // a part of a body the game draws (DrawModel::body): the Vita's depth band (kArcVs)
     float push = 0;                          // depth pushed this many world units away along the view ray (screen place kept)
     bool decal = false;                      // flat model on a surface: drawn after the opaque pass without depth writes (draw order)
     float fade = 1.0f;                       // the game's draw fade (draw_fade_begin 0..0xFF / 255): PC alpha, arcade colour scale

@@ -51,7 +51,7 @@ uniform vec2 uUVScroll;        // texels added to the texture points (scrolling 
 uniform float uDepthBias;      // DrawItem::depthBias
 uniform vec3 uCamPos;
 uniform float uFloorY;         // DrawItem::floorY / floorPull (polish2)
-uniform int uFloorPull;
+uniform int uFloorPull;        // (+ 4: DrawItem::creature, KEY_BAND_FLAT)
 uniform float uPush;           // DrawItem::push: world units away from the camera (depth only)
 uniform float uTie;            // Renderer::debugTie
 uniform int uTieItem;
@@ -112,16 +112,16 @@ void main() {
     vec3 toCam = uCamPos - vWorld;
     float dist = length(toCam);
     float pull = 0.0;
-    if (uFloorPull != 0 && (vWorld.y < uFloorY + 3.0 || uFloorPull == 3)) {
+    if ((uFloorPull & 3) != 0 && (vWorld.y < uFloorY + 3.0 || (uFloorPull & 3) == 3)) {
         // feet4: a body lying on the ground (uFloorPull 3: under 6 units tall) is pulled WHOLE by the full kerb dip,
         // every vertex the same (w 1): its world position is right (the lying researcher's lowest vertex 0.2-0.7 under
         // the floor -25, the kerb / ground top 2 units above it), but feet3's 2.5-unit cap is only ~0.5 unit of height
         // at the opening's low camera, so most of him stayed under the ground. A uniform pull keeps his own parts'
         // order (the photo / hand stay behind the face, which the height-faded pull broke)
-        float w = uFloorPull == 3 ? 1.0 : clamp((uFloorY + 3.0 - vWorld.y) / 1.5, 0.0, 1.0);
-        float dip = uFloorPull == 2 ? 0.3 : 2.2, cap = uFloorPull == 2 ? 3.0 : 14.0;
+        float w = (uFloorPull & 3) == 3 ? 1.0 : clamp((uFloorY + 3.0 - vWorld.y) / 1.5, 0.0, 1.0);
+        float dip = (uFloorPull & 3) == 2 ? 0.3 : 2.2, cap = (uFloorPull & 3) == 2 ? 3.0 : 14.0;
         pull = min(dip / max(abs(toCam.y) / max(dist, 1e-6), 0.1), cap) * w;
-    } else if (uFloorPull == 2 && uShading == 1) {
+    } else if ((uFloorPull & 3) == 2 && uShading == 1) {
         // glitch: an arcade decal away from the floor gets the same 0.3-unit dip along its own polygon's normal. Chapter
         // 3's security card (sekom01a 0x16CE, flat) lies 0.1-0.24 units UNDER the console's top (st3_card01a 0x16D0):
         // the Model 2 sorts polygons (MAME model2_v.cpp: the console's big polygon sorts by its own min / max z, the
@@ -153,6 +153,7 @@ void main() {
     vSortKz = -1.0;
     vSortDepth = -1.0;
     float kz = 0.0;
+    vec4 kc = vec4(0.0);   // the key polygon's corners' depths
     if ((uSort != 0 || uHybrid > 0.0) && uShading == 1) {
         int t = gl_VertexID / 3;
         vec4 k0 = texelFetch(uSortKeys, t * 4);
@@ -163,6 +164,7 @@ void main() {
             vec3 k1 = texelFetch(uSortKeys, t * 4 + 1).xyz, k2 = texelFetch(uSortKeys, t * 4 + 2).xyz, k3 = texelFetch(uSortKeys, t * 4 + 3).xyz;
             vec4 z = vec4(dot(uRot * k0.xyz + uOffset - uCamPos, uCamFwd), dot(uRot * k1 + uOffset - uCamPos, uCamFwd),
                           dot(uRot * k2 + uOffset - uCamPos, uCamFwd), dot(uRot * k3 + uOffset - uCamPos, uCamFwd));
+            kc = z;
             kz = mode == 1 ? min(min(z.x, z.y), min(z.z, z.w)) : mode == 2 ? max(max(z.x, z.y), max(z.z, z.w)) : 1e10;
         }
         vSortKz = kz;
@@ -186,7 +188,7 @@ void main() {
             // the tweaks' offset without the floor pulls (they stood in for the sort the band now does: a door's foot
             // pulled 14 units nearer took its whole leaf over Chapter 2's bullet holes): the decal layer, uPush, the bias; the
             // decals' / shadows' own small pull stays (drawn late without depth writes, they lie under the floor's band)
-            float d2 = min(uFloorPull == 2 ? pull : (layer > 0.0 ? layer * 0.05 * length(uRot[0]) : 0.0) - uPush, dist * 0.5);
+            float d2 = min((uFloorPull & 3) == 2 ? pull : (layer > 0.0 ? layer * 0.05 * length(uRot[0]) : 0.0) - uPush, dist * 0.5);
             vec4 q2 = uViewProj * vec4(vWorld + toCam / max(dist, 1e-6) * d2, 1.0);
             float adj = uProj.y / max(uProj.x - (q2.z / q2.w - (uDepthBias + layer * 1e-5) * uBiasScale), 1e-9) - w0;
 #ifdef KEY_BAND_FRAG
@@ -194,6 +196,23 @@ void main() {
             // per vertex and interpolated drifted from its own surface (Chapter 2's bullet holes hidden)
             vKeyBand = mode != 0 || (k0.w != 0.0 && uKeyless == 0) ? kq : -1.0;
             vBandAdj = adj;
+#elif defined(KEY_BAND_FLAT)
+            // the Vita's band (render/vita_shaders.cpp kArcVs; no gl_FragDepth there): the parts of creatures only (a door
+            // leaf or a console, one big polygon, went behind its frame), a whole polygon at once: one share f of the way
+            // to its key, the most that moves no corner past the band. Taken in 1 / depth, which is linear on the screen,
+            // so the polygon stays flat and does not drift from its own surface between its corners. A lying body's pull
+            // stays on top (the world has no band there)
+            if ((uFloorPull & 4) != 0 && ((aFlagsLayer.y >> 1) & 3u) != 0u) {
+                float lo = min(min(kc.x, kc.y), min(kc.z, kc.w)), hi = max(max(kc.x, kc.y), max(kc.z, kc.w));
+                if (lo > 1e-3) {
+                    float f = min(1.0, min(uHybrid / (1.0 - uHybrid) / max(hi / kq - 1.0, 1e-6),
+                                           uHybrid / (1.0 + uHybrid) / max(1.0 - lo / kq, 1e-6)));
+                    if ((uFloorPull & 3) != 1)   // (standing feet: the band does what their pull stood in for)
+                        adj = uProj.y / max(uProj.x - gl_Position.z / w0, 1e-9) - w0;
+                    float s = 1.0 / mix(1.0 / w0, 1.0 / kq, f) + adj;
+                    gl_Position.z = (uProj.x - uProj.y / max(s, 1e-3)) * w0;
+                }
+            }
 #else
             float s = clamp(kq, w0 * (1.0 - uHybrid), w0 * (1.0 + uHybrid)) + adj;
             gl_Position.z = (uProj.x - uProj.y / max(s, 1e-3)) * w0;
@@ -1070,10 +1089,13 @@ bool Renderer::init(std::string& err)
     // depthfix: Depth Buffer's key band per pixel (KEY_BAND_FRAG: gl_FragDepth, so its own program: the other modes
     // keep the early depth test). Used only when every uniform has the same location in both programs (the draw sends
     // them by the main program's locations); else the band stays per vertex
+#ifndef __vita__   // (vita: no gl_FragDepth; kArcVs has a band of its own)
     std::string bandErr;
-    programBand_ = link("#define KEY_BAND_FRAG 1\n", bandErr);
+    // (testing: HOTD_KEY_BAND_FLAT=1 has the Vita's band)
+    programBand_ = link(std::getenv("HOTD_KEY_BAND_FLAT") ? "#define KEY_BAND_FLAT 1\n" : "#define KEY_BAND_FRAG 1\n", bandErr);
     if (!programBand_)
         std::fprintf(stderr, "renderer: key band program: %s (per vertex instead)\n", bandErr.c_str());
+#endif
     program_ = link(nullptr, err);
     if (!program_) return false;
     if (programBand_) {
@@ -1271,6 +1293,25 @@ void Renderer::arcVertices(const Vertex* v, size_t n, std::vector<ArcVertex>& ou
         b.col[3] = uint8_t((tex && (a.flags & kTranslucent) ? 1 : 0) + ((a.flags & kChecker) ? 2 : 0));
         b.pal = a.palette, b.pad = 0;
         b.plane = a.plane;
+        // the polygon's other corners from this one (sortKeysOf), for the depth it is sorted at: whole numbers of
+        // key[0][3] / 32767 / 16 units; key[1][3] its sort (0 none: a polygon that takes the one's before it)
+        const int mode = (a.layer & kSortMask) >> kSortShift;
+        std::fill_n(&b.key[0][0], 12, int16_t(0));
+        b.key[1][3] = int16_t(mode), b.key[2][3] = int16_t((i / 3) & 255);
+        if (mode == 0 || i / 3 * 3 + 2 >= n) continue;
+        const size_t t = i / 3 * 3, me = i - t;
+        const Vertex* c[3] = {&v[t + (me + 1) % 3], &v[t + (me + 2) % 3], &v[t + (me + 1) % 3]};
+        // (a quad's two triangles, 0 1 2 and 0 2 3, are next to each other: solidFirst moves both or neither)
+        if ((a.layer & kSortQuadFirst) && t + 5 < n) c[2] = &v[t + 5];
+        else if ((a.layer & kSortQuadSecond) && t >= 3) c[2] = &v[t - 2];
+        float most = 0.0f;
+        for (const Vertex* q : c)
+            for (int k = 0; k < 3; ++k) most = std::max(most, std::abs(q->pos[k] - a.pos[k]));
+        const float unit = std::ceil(std::clamp(most * 16.0f, 1.0f, 32767.0f));
+        b.key[0][3] = int16_t(unit);
+        for (int j = 0; j < 3; ++j)
+            for (int k = 0; k < 3; ++k)
+                b.key[j][k] = int16_t(std::clamp((c[j]->pos[k] - a.pos[k]) * 16.0f / unit, -1.0f, 1.0f) * 32767.0f);
     }
 }
 
@@ -1344,7 +1385,9 @@ void Renderer::arcLayout()
     gl::VertexAttribIPointer(5, 4, gl::UNSIGNED_BYTE, st, off(offsetof(ArcVertex, col)));
     gl::VertexAttribIPointer(6, 1, gl::UNSIGNED_SHORT, st, off(offsetof(ArcVertex, pal)));
     gl::VertexAttribPointer(7, 1, gl::FLOAT, gl::FALSE_, st, off(offsetof(ArcVertex, plane)));
-    for (gl::GLuint i = 0; i < 8; ++i) gl::EnableVertexAttribArray(i);
+    for (gl::GLuint i = 0; i < 3; ++i)
+        gl::VertexAttribPointer(8 + i, 4, 0x1402 /* GL_SHORT */, gl::FALSE_, st, off(offsetof(ArcVertex, key) + i * 8));
+    for (gl::GLuint i = 0; i < 11; ++i) gl::EnableVertexAttribArray(i);
 }
 
 void Renderer::initArc()
@@ -1396,8 +1439,9 @@ void Renderer::initArc()
 // eye's own clip z, the depth bias, a layer's; 13 the floor's rule, its height, the rule's slope and most; 14 the
 // texture's scroll (texels), one colour for the whole object (-1 none), the row drawn for entry 1023; 15 the
 // light, whether its table is known; 16 the camera's forward, the light along it; 17 the other light and its ambient;
-// 18 one over the atlas's size (texels); 19 what the back faces are told by, the row drawn for entry 583
-void Renderer::arcItem(const DrawItem& it, const GpuSet& s, const RenderOptions& opt, float o[20][4]) const
+// 18 one over the atlas's size (texels), the depth band (below); 19 what the back faces are told by, the row drawn for entry 583, the
+// clip z a unit of depth, the item's place
+void Renderer::arcItem(const DrawItem& it, size_t place, const GpuSet& s, const RenderOptions& opt, float o[20][4]) const
 {
     const float* R = it.placement->rot;
     const float* T = it.placement->pos;
@@ -1454,8 +1498,16 @@ void Renderer::arcItem(const DrawItem& it, const GpuSet& s, const RenderOptions&
     const float dl = std::max(std::sqrt(d[0] * d[0] + d[1] * d[1] + d[2] * d[2]), 1e-6f);
     for (int k = 0; k < 3; ++k) o[17][k] = d[k] / dl;
     o[17][3] = opt.lighting ? opt.ambient : 1.0f;
-    o[18][0] = 1.0f / s.atlas[0], o[18][1] = 1.0f / s.atlas[1], o[18][2] = o[18][3] = 0.0f;
-    o[19][0] = opt.cull ? 0.5f : -1.0f, o[19][1] = magician, o[19][2] = o[19][3] = 0.0f;
+    // 18 z, w: the band the creatures' depths are drawn to their sort keys in (kKeyBand; 0 none), as the two shares
+    // of a corner's depth it may move farther and nearer
+    static const bool noBand = std::getenv("HOTD_NO_KEY_BAND") != nullptr;   // (nokeyband.txt: util/vita_app.cpp)
+    const bool band = !pc && !noBand && it.creature;
+    o[18][0] = 1.0f / s.atlas[0], o[18][1] = 1.0f / s.atlas[1];
+    o[18][2] = band ? kKeyBand / (1.0f - kKeyBand) : 0.0f, o[18][3] = band ? kKeyBand / (1.0f + kKeyBand) : 0.0f;
+    o[19][0] = opt.cull ? 0.5f : -1.0f, o[19][1] = magician;
+    // (the clip z a unit of depth: with 12's eye z, a depth's own clip z; the item's place, for equal keys)
+    o[19][2] = arcVp_[2] * arcVp_[3] + arcVp_[6] * arcVp_[7] + arcVp_[10] * arcVp_[11];
+    o[19][3] = float(127 - std::min<size_t>(place, 127));
 }
 
 const Vertex* Renderer::solidFirst(const Vertex* v, size_t n, std::vector<Vertex>& tmp, int& solid)
@@ -2454,7 +2506,7 @@ void Renderer::draw(const std::vector<DrawItem>& items, const Camera& cam, int w
                 }
                 boundSet = -1;
                 setBlend(g.pc && it.fade < 1.0f);   // (the arcade's fade is a darker colour, the PC's its alpha)
-                if (arcAt != ii || arcSet != &s) arcItem(it, s, opt, arcI), arcAt = ii, arcSet = &s;
+                if (arcAt != ii || arcSet != &s) arcItem(it, ii, s, opt, arcI), arcAt = ii, arcSet = &s;
                 for (int cutPart = 0; cutPart < 2; ++cutPart) {
                     if (pass == 1 && sweep != cutPart) continue;
                     const int first = cutPart ? rg.first + rg.solid : rg.first, count = cutPart ? rg.count - rg.solid : rg.solid;
@@ -2491,7 +2543,7 @@ void Renderer::draw(const std::vector<DrawItem>& items, const Camera& cam, int w
         set1f(kHybrid, uHybrid_, itemBand);
         if (sort || itemBand > 0.0f) set1i(kSortItem, uSortItem_, int(std::min<size_t>(ii, 127)));
         set1f(kFloorY, uFloorY_, it.floorY);
-        set1i(kFloorPull, uFloorPull_, int(it.floorPull));
+        set1i(kFloorPull, uFloorPull_, int(it.floorPull) + (it.creature ? 4 : 0));
         set1f(kPush, uPush_, it.push);
         set1f(kFade, uFade_, it.fade);
         set1i(kSideOnly, uSideOnly_, it.sideOnly ? 1 : 0);

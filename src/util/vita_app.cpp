@@ -144,6 +144,8 @@ extern "C" int __wrap_main(int argc, char* argv[])
     else if (exists(std::string(kData) + "/wfs_nodiscard.txt")) SDL_setenv_unsafe("HOTD_VITA_WFS", "nodiscard", 1);
     boot("world fragment program: %s", std::getenv("HOTD_VITA_WFS") ? std::getenv("HOTD_VITA_WFS") : "lean");
     boot("the game's picture: %d x %d", hotd::vita::viewW(), hotd::vita::viewH());
+    // nokeyband.txt: the models' polygons at their own depth, not drawn to the arcade's sort (vita_shaders.cpp kArcVs)
+    if (exists(std::string(kData) + "/nokeyband.txt")) SDL_setenv_unsafe("HOTD_NO_KEY_BAND", "1", 1);
     boot("arcade texture filter: %s", std::getenv("HOTD_VITA_FILTER") ? "on (filter.txt)" : "off");
 
     // the arguments a desktop shortcut would give: the game's own data, the player's files when they are there
