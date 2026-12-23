@@ -6,8 +6,13 @@ with.
 
 - **No game data is included or distributed.** The program reads the player's own, legally obtained copies of the
   arcade ROM set and the installed 1998 PC game, and never changes them.
-- The MIT license in [LICENSE](LICENSE) covers the code, tools and documentation written for this project. It
-  grants no rights to the original games, their code, data, artwork, audio or names.
+- This port as a whole is under the GNU General Public License, version 3 ([LICENSE](LICENSE)). It is made from The
+  House of the Dead: ReWrithe, Copyright (c) 2026 Tawhid and contributors, whose code, tools and documentation are under
+  the MIT license ([LICENSE-MIT.txt](LICENSE-MIT.txt), and its text below) and stay available under it. The port's own
+  changes and additions are Copyright (c) 2026 Angelo Galavotti. Neither license grants rights to the original games,
+  their code, data, artwork, audio or names.
+- The Vita build links vitaGL and vitaShaRK by Rinnegatamante (vitaGL: LGPL-3.0-or-later,
+  github.com/Rinnegatamante/vitaGL, at the commit in `vita/Dockerfile`), fetched at build time.
 - Parts of `src/port/` and the names / types in `tools/ghidra/` describe how the original programs work (routine by
   routine, from reverse engineering for interoperability). Anyone redistributing or building on them is responsible
   for doing so lawfully where they live.
@@ -91,6 +96,32 @@ with.
 | OpenXR SDK loader 1.1.65 (The Khronos Group Inc.; Windows only) | `bin/openxr_loader.dll` (VR headsets: `--vr openxr`, docs/vr.md; built against the SDK's prebuilt loader, not in this repository) | Apache-2.0 | `licenses/OpenXR-LICENSE.txt` in the package (`docs/release/LICENSE-OpenXR-Apache-2.0.txt` here) |
 | OpenXR loader for Android 1.1.65 (The Khronos Group Inc.; the Meta Quest APK only) | `lib/arm64-v8a/libopenxr_loader.so` in the APK (docs/quest.md; from `openxr_loader_for_android-1.1.65.aar`, not in this repository) | Apache-2.0 | `assets/licenses/OpenXR-LICENSE.txt` in the APK |
 | SDL3's Android Java activity (the Meta Quest APK only) | `classes.dex` in the APK (SDL's `android-project` sources, compiled) | zlib | `assets/licenses/SDL-LICENSE.txt` in the APK |
+
+### The House of the Dead: ReWrithe (MIT license)
+
+```
+MIT License
+
+Copyright (c) 2026 Tawhid and contributors
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+```
 
 ### SDL3 (zlib license)
 

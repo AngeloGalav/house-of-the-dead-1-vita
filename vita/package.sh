@@ -22,6 +22,8 @@ rm -f "$STAGE"/data/lang/{zh,ja,ko,ar,he}.txt
 find "$STAGE/data/ui/prompts/kenney" -mindepth 1 -maxdepth 1 -type d ! -name playstation -exec rm -rf {} +
 find "$STAGE/data/ui/prompts/xelu" -mindepth 1 -maxdepth 1 -type d ! -name ps4 ! -name ps5 -exec rm -rf {} +
 cp "$ROOT/CHANGELOG.md" "$STAGE/CHANGELOG.md"
+cp "$ROOT/LICENSE" "$STAGE/LICENSE.txt"
+cp "$ROOT/LICENSE-MIT.txt" "$ROOT/NOTICE.md" "$ROOT/docs/release/CREDITS.txt" "$STAGE/"
 # vita-pack-vpk as sh2-vita: param.sfo, eboot.bin, then every other file at its own path
 args=()
 while IFS= read -r -d '' f; do
