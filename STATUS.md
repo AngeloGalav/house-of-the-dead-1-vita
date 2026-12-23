@@ -5,11 +5,17 @@ Last updated: 2026-12-23. **Tests run on the console only** (Vita3K is no longer
 ## In short
 
 The VPK (7.8 MB) builds in Docker and the game runs on a real console: Chapter 1 is playable with sound at a locked 60 fps
-with the arcade models, at the full picture size (2026-12-22). The ninth
-round (v0.6.0) is on the console as `ux0:data/hotd-rewrithe.vpk` since 2026-12-23, **not tested yet**.
+with the arcade models, at the full picture size (2026-12-22). The tenth
+round (v0.6.0, 2026-12-23) is built, **not tested yet**.
 
-### To do next (user, 2026-12-22)
+### To do next (user, 2026-12-23): a v0.9.0 release after more testing
 
+- [ ] Test the tenth round on the console (`eboot.bin` alone is enough). Checked on a PC only, but for the compiler:
+      - creatures that bend or turn: their parts must not show through each other. The line "vita: the arcade polygons' own
+        programs: on" in `hotd.log` tells that the new shader compiled; `nokeyband.txt` turns the rule off, to compare;
+      - feet on kerbs and steps, and bodies on the ground;
+      - the frame rate in the pause, the Magician's fight in Boss Mode, the continue and game-over screens, the chapter
+        cards and the chapter clear.
 - [ ] Test the ninth round on the console (install the whole VPK, for the app's name). Its list is under "Performance" below:
       - the Gallery's models, after the intro and after a game. If they are missing: "gallery: memory before the load" in `hotd.log`;
       - Boss Mode after a game;
@@ -93,6 +99,18 @@ On the console:
       - a chapter's view loads its world and its creatures' parts; every other model is built on its first draw
         (`GameView::lazyModel`, `Renderer::uploadModel`): all of the game's models were ~99 MB of vertices a chapter,
         measured on the host with the loader.
+
+- [x] Tenth round (2026-12-23), after the ninth crashed at its start (seven objects built while `runtime.h` was being saved;
+      `vita/build.sh` now stops with an error when a source changes during a build):
+      - 2D pictures (`Hud::upload`) go in strips of 64 lines: an empty strip is neither sent nor drawn, an unchanged one is
+        not sent again, and one read of the picture tells both (whole pictures were compared with copies, ~25 ms each);
+      - the arcade 2D layer's pictures (`Arcade2D::compose`) draw again only the 8-line bands whose inputs changed, on every
+        screen (the game-over screen ran at 11 fps); the chapter clear's widened wall is kept;
+      - the pause is one kept texture, Boss Mode's clock is drawn as quads;
+      - depth: the Model 2 sorts whole polygons by one corner, and the Vita drew each pixel at its own depth. A creature's
+        polygons are now drawn toward their sort keys, at most a fifth of their distance (`kArcVs`, `ArcVertex::key`).
+        Pixels unlike Arcade Sort's in three boss fights on a PC: 80,600 before, 18,500 now. The world and the props keep
+        their own depth: doors and consoles, single big polygons, went behind their frames with it.
 
 ## To do (in order)
 
@@ -222,7 +240,7 @@ On the console:
          pair is used (the log says "the arcade polygons' own programs: on / off");
        - no depth clear in the middle of the picture: the sky, the side pieces and the world have a part of the depth range
          each, so the GPU does not shade the sky behind the walls;
-       - no Arcade Sort (Draw Depth) and no sort keys on the Vita: these programs have neither;
+       - no Arcade Sort (Draw Depth) on the Vita: these programs do not have it;
        - always the full picture size (`dynres.txt`: by the GPU's time, as in the fourth round);
        - the menu's broken button: vitaGL makes the smaller mip levels wrong for odd widths (from reading its source); the
          menu's layers have none now;
@@ -267,7 +285,7 @@ On the console:
 
 ## Left out or cut on the Vita (so far)
 
-- Draw Depth "Arcade Sort", the per-pixel key band, texture packs and debug ids: not in the Cg world shader.
+- Draw Depth "Arcade Sort", the per-pixel key band (creatures have one a polygon), texture packs and debug ids: not in the Cg world shader.
 - The CRT filter and VR: not built for the Vita.
 - The PC models: no afterimage tint on the Magician (an optional mod).
 - 2D sprites: no brown look, no blood colour and no Rainbow Blood on the sprite pages.

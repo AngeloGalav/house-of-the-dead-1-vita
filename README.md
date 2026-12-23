@@ -7,27 +7,25 @@
 
 <p align="center">
   <img alt="Platform: PS Vita" src="https://img.shields.io/badge/platform-PS%20Vita-2f5da8?style=flat-square">
-  <img alt="Port version: 0.6.0" src="https://img.shields.io/badge/port-v0.6.0-8a1c1c?style=flat-square">
   <a href="LICENSE"><img alt="License: MIT" src="https://img.shields.io/badge/license-MIT-5b7083?style=flat-square"></a>
 </p>
 
-This is the PS Vita port of [The House of the Dead: ReWrithe](https://github.com/TawhidI-602/The-House-of-the-Dead-ReWrithe) by Tawhid and contributors, a C++ rewrite of The House of the Dead (Sega, arcade 1996 / PC 1998) that combines the arcade game with its PC version. The game logic is that project's work. Here it runs as native Vita code on [vitaGL](https://github.com/Rinnegatamante/vitaGL), with shaders, menus and controls made for the console.
+This port plays The House of the Dead (Sega, arcade 1996 / PC 1998) from the original games' own data, as native code on the Vita's CPU and GPU. It is based on [The House of the Dead: ReWrithe](https://github.com/TawhidI-602/The-House-of-the-Dead-ReWrithe) by Tawhid and contributors: the game logic is that project's work, a C++ rewrite that combines the arcade game with its PC version. Here it runs on [vitaGL](https://github.com/Rinnegatamante/vitaGL), with shaders, menus and controls of its own.
 
-**No game data is included.** You need your own copies of the arcade ROM set and of the 1998 PC game, which you convert on your computer.
+**This port contains no game data.** You need your own copies of the arcade ROM set and of the 1998 PC game, which you convert on your computer.
 
 > [!NOTE]
 > This is a work in progress, tested on a console only in parts. A full playthrough on the Vita hasn't been recorded. See [what is open](#status).
 
-> [!WARNING]
-> The game has flashing lights, which may trigger seizures in people with photosensitive epilepsy. It also has horror violence and blood, and is meant for adults.
+The game has flashing lights, which may trigger seizures in people with photosensitive epilepsy. It also has horror violence and blood, and is meant for adults.
 
 ## What it does
 
 - Chapters 1 to 4, with the arcade's models and textures or the PC version's
 - Arcade Mode, PC Mode, Boss Mode, Chapter Select, Survival and Sonic Mode, plus the Gallery and the Jukebox
-- Aims for 60 fps, with the game drawn at 736 x 416 and the menus at the screen's 960 x 544
-- Menus redrawn for the Vita: larger, with the console's buttons in the prompts
+- Aims for 60 fps, with the game drawn at 736 x 416 and the menus at the display's 960 x 544
 - The front touch screen as the light gun, or the sticks and buttons
+- Menus redrawn for the Vita: larger, with the console's buttons in the prompts
 - The arcade sound, recorded from your own ROMs when you convert the data, or the PC version's sound and CD music
 
 Co-op, online play, The Typing of the Dead 0, texture packs and the CRT filter are left out on the Vita. So are the Chinese, Japanese, Korean, Arabic and Hebrew languages.
@@ -36,70 +34,39 @@ Co-op, online play, The Typing of the Dead 0, texture packs and the CRT filter a
 
 You need:
 
-- a PS Vita with custom firmware (HENkaku or Ensō) and [VitaShell](https://github.com/TheOfficialFloW/VitaShell), with about 350 MB free on `ux0:`
+- a PS Vita with custom firmware (HENkaku or Ensō) and [VitaShell](https://github.com/TheOfficialFloW/VitaShell), and about 350 MB free on `ux0:`
 - `ur0:data/libshacccg.suprx`, the system's shader compiler, which the game compiles its shaders with ([ShaRKBR33D](https://github.com/Rinnegatamante/ShaRKBR33D) installs it)
 - the arcade ROM set: MAME's `hotd`, **Revision A only**, as a `.zip`
-- the 1998 PC game: a CD image (`.cue` with its `.bin` files) or the folder of an installed copy. The CD image is the better choice, because it has the music. An unpatched US or European copy works best
-- on your computer: Git and Docker (or Podman, with `HOTD_DOCKER=podman` before the commands). On Windows, see [below](#windows-step-by-step)
+- the 1998 PC game: a CD image (`.cue` with its `.bin` files), or the folder of an installed copy (the one with `THOTD.EXE`). The CD image is the better choice, because it has the music. An unpatched US or European copy works best
+- on your computer: Git and Docker (or Podman, with `HOTD_DOCKER=podman` before the commands)
 
-### 1. Build the VPK
+1. Get `hotd-rewrithe.vpk`: from the [releases](https://github.com/AngeloGalav/The-House-of-the-Dead-ReWrithe-vita/releases) when there is one, or build it yourself with `vita/build.sh`, which writes `build-vita/hotd-rewrithe.vpk`. Copy it anywhere on `ux0:`, open it in VitaShell and confirm.
+2. Convert your games. Your own files are only read, never changed:
+   ```sh
+   git clone https://github.com/AngeloGalav/The-House-of-the-Dead-ReWrithe-vita hotd-vita && cd hotd-vita
+   vita/repack.sh "/path/to/hotd.zip" "/path/to/The House of the Dead.cue"
+   ```
+   The first run also makes the Docker image with the tools, so it takes longer. A `MISSING` line means that your copy lacks that file; `another version` means that the file differs from the checked release.
+3. Copy the folder `build-vita/data/hotd-rewrithe` (about 190 MB) into `ux0:data/` on the Vita, over VitaShell's USB or FTP, so that you get `ux0:data/hotd-rewrithe/hotd.zip`.
 
-```sh
-git clone https://github.com/AngeloGalav/The-House-of-the-Dead-ReWrithe-vita hotd-vita
-cd hotd-vita
-vita/build.sh
-```
-
-This writes `build-vita/hotd-rewrithe.vpk`. The first run also makes the Docker image with the toolchain, so it takes longer than the next ones.
-
-### 2. Convert your game data
-
-```sh
-vita/repack.sh "/path/to/hotd.zip" "/path/to/The House of the Dead.cue"
-```
-
-For an installed copy, give its folder (the one with `THOTD.EXE`) in place of the `.cue`. Your own files are only read, never changed.
-
-The result is `build-vita/data/hotd-rewrithe/`, about 190 MB:
-
-| In the folder | What it is |
-| --- | --- |
-| `hotd.zip` | The arcade ROM set, as it is |
-| `pc/` | The PC game's files, without the installer |
-| `pc/Music/` | The CD's music as `TrackNN.ogg` |
-| `arcade_snd/` | The arcade's sound effects and songs, recorded from an emulation of its sound board |
-
-A `MISSING` line means that your copy lacks that file; `another version` means that the file differs from the checked release. If the game then has problems, try another copy.
-
-### 3. Copy both to the Vita
-
-1. Connect with VitaShell, over USB or FTP (SELECT).
-2. Copy the `hotd-rewrithe` folder into `ux0:data/`, so that you get `ux0:data/hotd-rewrithe/hotd.zip`.
-3. Copy `hotd-rewrithe.vpk` anywhere on `ux0:`, open it in VitaShell and confirm.
-
-Or do it over Wi-Fi with the script, while VitaShell's FTP is open:
-
-```sh
-vita/console.sh ip 192.168.1.50    # the address VitaShell shows, only once
-vita/console.sh data               # the game data, only once
-vita/console.sh vpk                # the VPK, to ux0:data/; then open it in VitaShell
-```
-
-The first start is slow: the console checks the ROMs, unpacks them and compiles the shaders, then keeps the results. To update, install the new VPK over the old one. Your data, settings and scores stay in `ux0:data/hotd-rewrithe/`.
+The first start is slow: the console checks the ROMs, unpacks them and compiles the shaders, then keeps the results. To update, install the new VPK over the old one. Your data, settings and scores stay where they are.
 
 ### Windows, step by step
 
 The scripts need a Linux shell, which Windows has in WSL.
 
 1. Open **PowerShell** as administrator, run `wsl --install -d Ubuntu`, and restart the PC if it asks. Open **Ubuntu** from the Start menu and choose a user name and password.
-2. Install [Docker Desktop](https://www.docker.com/products/docker-desktop/) and start it. In *Settings*, *Resources*, *WSL integration*, turn on **Ubuntu**. Docker Desktop has to stay open while the scripts run.
-3. In the **Ubuntu** window, run the commands of steps 1 and 2 above. Your `C:` drive is at `/mnt/c` there, so `C:\Games\hotd.zip` becomes `/mnt/c/Games/hotd.zip`:
+2. Install [Docker Desktop](https://www.docker.com/products/docker-desktop/) and start it. In *Settings*, *Resources*, *WSL integration*, turn on **Ubuntu**. Docker Desktop has to stay open while the converter runs.
+3. In the **Ubuntu** window, paste these lines one at a time, with your own paths in the last one. Your `C:` drive is at `/mnt/c` there, so `C:\Games\hotd.zip` becomes `/mnt/c/Games/hotd.zip`:
    ```sh
+   cd ~
+   git clone https://github.com/AngeloGalav/The-House-of-the-Dead-ReWrithe-vita hotd-vita
+   cd hotd-vita
    vita/repack.sh "/mnt/c/Games/hotd.zip" "/mnt/c/Games/HOTD/The House of the Dead.cue"
    ```
-4. Still there, run `explorer.exe build-vita` to open the results in Explorer. Copy `hotd-rewrithe.vpk` and `data\hotd-rewrithe` to the Vita as in step 3.
+4. Still there, run `explorer.exe build-vita` to open the results in Explorer, and copy `data\hotd-rewrithe` into `ux0:data/` on the Vita (VitaShell's USB or FTP mode).
 
-### If something goes wrong
+If something goes wrong:
 
 - **`docker: command not found`, or it cannot connect to the Docker daemon**: Docker is not installed or not running. On Windows, check the WSL integration too.
 - **Nothing is drawn**: `ur0:data/libshacccg.suprx` is probably missing.
@@ -129,19 +96,7 @@ What works, what is open and what differs from the PC version: [STATUS.md](STATU
 
 ## Building and working on it
 
-The toolchain runs in Docker, with VitaSDK, vitaGL and the other libraries at pinned versions ([vita/Dockerfile](vita/Dockerfile)).
-
-| Command | What it does |
-| --- | --- |
-| `vita/build.sh` | Builds `build-vita/hotd-rewrithe.vpk` |
-| `vita/build.sh clean` | The same, after deleting `build-vita/`, **with the converted data, logs and backups in it** |
-| `vita/build.sh gldebug` | Builds with vitaGL's checks and error log, in `build-vita-gldebug/` |
-| `vita/build.sh shell` | Opens a shell in the build container |
-| `vita/console.sh install` | Replaces only the installed game's `eboot.bin`: enough for a change of code |
-| `vita/console.sh pull` | Fetches the logs to `build-vita/logs/` |
-| `python3 vita/make_livearea.py` | Makes the LiveArea pictures again from your own in `assets/` (needs Pillow) |
-
-A new name, icon or LiveArea needs the whole VPK. `vita/console.sh` without arguments lists the rest of its commands.
+The toolchain runs in Docker, with VitaSDK, vitaGL and the other libraries at pinned versions ([vita/Dockerfile](vita/Dockerfile)). `vita/build.sh` builds the package. `vita/build.sh clean` does it from nothing, and deletes `build-vita/` first, **with the converted data, logs and backups in it**.
 
 | Doc | What's in it |
 | --- | --- |
@@ -151,6 +106,8 @@ A new name, icon or LiveArea needs the whole VPK. `vita/console.sh` without argu
 | [docs/decompilation.md](docs/decompilation.md), [docs/formats.md](docs/formats.md) | How the original programs and their files work |
 | [docs/port.md](docs/port.md) | How the game logic was ported |
 | [CHANGELOG.md](CHANGELOG.md) | ReWrithe's changes, version by version |
+
+To test on a console, `vita/console.sh` puts a build on it over Wi-Fi and fetches its logs ([how](docs/vita.md#on-the-console)). `vita_boot.txt`, `stderr.txt` and `settings/hotd.log` are next to the game data: attach them to a report of a crash.
 
 ## Thanks
 

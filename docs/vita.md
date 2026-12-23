@@ -54,6 +54,7 @@ An empty file of this name in `ux0:data/hotd-rewrithe/` is read at the start (`v
 | `double.txt` | Double buffering (default triple) |
 | `filter.txt` | The arcade's texture filter (very slow) |
 | `wfs_full.txt`, `wfs_flat.txt`, `wfs_nodiscard.txt` | Other world shaders, to compare |
+| `nokeyband.txt` | The creatures without the arcade's polygon order (parts show through each other), to compare |
 | `gputime.txt` | Logs the GPU's own time |
 | `bigalloc.txt` | Logs allocations of 128 KB or more, and the heap in use |
 | `gxmrings0.txt` | vitaGL's default buffer sizes |
@@ -65,4 +66,5 @@ In the game, SELECT + R switches between steady 30 fps and up to 60, and SELECT 
 
 A desktop build with `HOTD_VITA_UI=1` has the Vita's menus and buttons, and `HOTD_GALLERY_LEAN=1` the Vita's Gallery
 loading. `HOTD_KEYS="<loop>:pad=on;<loop>:pad=a;<loop>:shot=<name>;<loop>:quit"` plays a scripted pad and takes pictures;
-`HOTD_LOADING_SHOT=<prefix>` saves the loading screen. Memory, speed and the Cg shaders can only be tested on the console.
+`HOTD_LOADING_SHOT=<prefix>` saves the loading screen. `--draw-depth buffer` with `HOTD_KEY_BAND_FLAT=1` draws the
+creatures' depths as the Vita does, `HOTD_UPLOAD_STRIPS=1` and `HOTD_PC_2D_QUADS=1` its 2D. Memory, speed and the Cg shaders can only be tested on the console.
