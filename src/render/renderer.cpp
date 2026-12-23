@@ -200,15 +200,17 @@ void main() {
             // the Vita's band (render/vita_shaders.cpp kArcVs; no gl_FragDepth there): the parts of creatures only (a door
             // leaf or a console, one big polygon, went behind its frame), a whole polygon at once: one share f of the way
             // to its key, the most that moves no corner past the band. Taken in 1 / depth, which is linear on the screen,
-            // so the polygon stays flat and does not drift from its own surface between its corners. A lying body's pull
-            // stays on top (the world has no band there)
+            // so the polygon stays flat and does not drift from its own surface between its corners. The floor pulls
+            // stay on top (the world has no band there)
             if ((uFloorPull & 4) != 0 && ((aFlagsLayer.y >> 1) & 3u) != 0u) {
                 float lo = min(min(kc.x, kc.y), min(kc.z, kc.w)), hi = max(max(kc.x, kc.y), max(kc.z, kc.w));
                 if (lo > 1e-3) {
                     float f = min(1.0, min(uHybrid / (1.0 - uHybrid) / max(hi / kq - 1.0, 1e-6),
                                            uHybrid / (1.0 + uHybrid) / max(1.0 - lo / kq, 1e-6)));
-                    if ((uFloorPull & 3) != 1)   // (standing feet: the band does what their pull stood in for)
-                        adj = uProj.y / max(uProj.x - gl_Position.z / w0, 1e-9) - w0;
+                    adj = uProj.y / max(uProj.x - gl_Position.z / w0, 1e-9) - w0;
+                    // (standing feet: 5.5 units at most. None: they sank into Chapter 1's first paving; the whole pull,
+                    // up to 14: the legs came through the coat of a man who falls)
+                    if ((uFloorPull & 3) == 1) adj = max(adj, -5.5);
                     float s = 1.0 / mix(1.0 / w0, 1.0 / kq, f) + adj;
                     gl_Position.z = (uProj.x - uProj.y / max(s, 1e-3)) * w0;
                 }

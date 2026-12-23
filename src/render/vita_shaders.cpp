@@ -692,10 +692,9 @@ const char* kArcVs =
     "    float layer = aBits.z;\n"
     "    float dist = max(length(pos.xyw * uI[11].xyz), 0.000001);\n"
     "    float pull = 0.0;\n"
-    // (a creature's polygon with a sort key, below: its standing feet need no pull, the key does what that stood in for)
+    // (a creature's polygon with a sort key, below: its standing feet 5.5 units at most, see renderer.cpp KEY_BAND_FLAT)
     "    float keyed = uI[18].z > 0.0 ? aKeyB.w : 0.0;\n"
     "    float rule = uI[13].x;\n"
-    "    if (keyed > 0.5) rule = rule < 1.5 ? 0.0 : rule;\n"
     "    if (rule > 0.5) {\n"
     "        float wy = dot(uI[5], p) + uI[10].w;\n"
     "        float low = uI[13].y + 3.0;\n"
@@ -707,6 +706,7 @@ const char* kArcVs =
     "            if (nn > 0.000001) pull = min(0.3 / max(abs(facing) * rsqrt(nn) / dist, 0.1), 3.0);\n"
     "        }\n"
     "    }\n"
+    "    if (keyed > 0.5) pull = rule < 1.5 ? min(pull, 5.5) : pull;\n"
     "    pull += layer * uI[11].w - uI[12].x;\n"
     "    float k = 1.0 - min(pull, dist * 0.5) / dist;\n"
     "    float nearer = (uI[12].z + layer * uI[12].w) * pos.w;\n"

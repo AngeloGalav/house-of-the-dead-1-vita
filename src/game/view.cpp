@@ -1323,10 +1323,10 @@ void GameView::draw(const Runtime& rt, int width, int height, const FrameSnapsho
         // the attract's prologue: the woman with her back to the big double door (0x73A / 0x73B, there at 10 times its
         // size: nowhere else) stands a unit or two inside its leaves as the camera comes near. The Model 2 sorts
         // polygons and draws her whole; our depth test had the door over her hand, with the PC models (no floor pull)
-        // over all of her: the leaves' depth is taken further (the picture's place kept)
+        // over all of her: the leaves' depth is taken further (the picture's place kept; 10 units still hid her legs, 20 not)
         if ((dm.model == 0x73A || dm.model == 0x73B) && w.r[0] > 9.0f) {
             static const char* push = std::getenv("HOTD_DOOR_PUSH");   // (testing: another distance)
-            d.push = push ? float(std::atof(push)) : 10.0f;
+            d.push = push ? float(std::atof(push)) : 20.0f;
         }
         // Dr Curien's death (Chapter 4, before the Magician's fight): lying on his front, his shoulders and upper arms
         // (kyubkata* / kyubude*) cut through his coat's back (the chest, kyubmune00a 0x1D0B) from inside. The Model 2
