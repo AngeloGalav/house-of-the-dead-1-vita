@@ -6,6 +6,7 @@
 #   vita/console.sh install         replace the installed game's eboot.bin with the one just built (read back)
 #   vita/console.sh data [folder]   upload the repacked game files (default build-vita/data/hotd-rewrithe) to
 #                                   ux0:data/hotd-rewrithe/ (vita/repack.sh makes them; only once)
+#   vita/console.sh sound           upload only the recorded arcade sound (arcade_snd/, 19 MB; repack.sh --arcade-sound)
 #   vita/console.sh pull [dir]      download the logs (default build-vita/logs/<date-time>; logs/latest points at it)
 #   vita/console.sh ls [path]       list a folder (default ux0:/data/hotd-rewrithe/)
 #   vita/console.sh get <path> [dir]  download one file, e.g. ux0:/data/psp2core-....psp2dmp
@@ -27,9 +28,9 @@ IP_FILE=$ROOT/.vita_ip
 PORT=${VITA_FTP_PORT:-1337}
 LOGS="vita_boot.txt stderr.txt stdout.txt settings/hotd.log settings/hotd.prev.log settings/launcher.ini"
 
-usage() { sed -n '2,21p' "$0" | sed 's/^# \{0,1\}//'; exit 2; }
+usage() { sed -n '2,22p' "$0" | sed 's/^# \{0,1\}//'; exit 2; }
 [ $# -ge 1 ] || usage
-case "$1" in ip|install|vpk|data|pull|ls|get|run|stop|flag|unflag|flags|shot) ;; *) usage ;; esac
+case "$1" in ip|install|vpk|data|sound|pull|ls|get|run|stop|flag|unflag|flags|shot) ;; *) usage ;; esac
 
 if [ "$1" = ip ]; then
     [ -n "${2:-}" ] || { echo "usage: $0 ip <address>" >&2; exit 2; }
@@ -80,6 +81,15 @@ data)
         n=$((n + 1)); printf '\r%d files' "$n"
     done < <(find "$SRC" -type f -print0)
     echo; echo "$n files in $PACK"
+    ;;
+sound)
+    SRC=$BUILD/data/hotd-rewrithe/arcade_snd
+    [ -f "$SRC/fx.bin" ] || { echo "no $SRC/fx.bin: run vita/repack.sh --arcade-sound first" >&2; exit 1; }
+    need_ftp
+    for f in "$SRC"/*; do
+        ftp --ftp-create-dirs -T "$f" "$URL/$PACK/arcade_snd/$(basename "$f")"
+    done
+    echo "$(ls "$SRC" | wc -l) files in $PACK/arcade_snd"
     ;;
 pull)
     need_ftp

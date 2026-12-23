@@ -37,6 +37,16 @@ esac
 BUILD=build-vita EXTRA=
 if [ "${1:-}" = gldebug ]; then BUILD=build-vita-gldebug EXTRA=-DHOTD_VITA_GLDEBUG=ON; shift; fi
 
+# the home screen's pictures from assets/ (vita/make_livearea.py), when one is newer than those made last. assets/ is not
+# in the repository: without it the pictures in vita/sce_sys are used as they are
+[ -d assets ] && for f in assets/{icon,logo,background1,background2}.{png,jpg,jpeg} vita/make_livearea.py; do
+    if [ "$f" -nt vita/sce_sys/pic0.png ]; then
+        python3 -c 'import PIL' 2>/dev/null && python3 vita/make_livearea.py ||
+            echo "warning: the LiveArea pictures were not made again (they need Python's Pillow and the four pictures in assets/)" >&2
+        break
+    fi
+done
+
 run bash -c "
 set -e
 if [ ! -f $BUILD/CMakeCache.txt ]; then
@@ -44,8 +54,7 @@ if [ ! -f $BUILD/CMakeCache.txt ]; then
         -DCMAKE_TOOLCHAIN_FILE=\$VITASDK/share/vita.toolchain.cmake -DCMAKE_BUILD_TYPE=Release \
         -DHOTD_EXPERIMENTAL_MODES=OFF -DHOTD_TOTD_MODE=ON -DHOTD_SURVIVAL_MODE=ON \
         -DHOTD_STB_DIR=\$HOTD_DEPS/stb -DHOTD_DR_LIBS_DIR=\$HOTD_DEPS/dr_libs \
-        -DHOTD_ARCADE_SOUND=ON -DHOTD_MUSASHI_DIR=\$HOTD_DEPS/musashi -DHOTD_SCSP_DIR=\$HOTD_DEPS/mame_scsp \
-        -DHOTD_M68KOPS_DIR=\$HOTD_DEPS/m68kgen
+        -DHOTD_ARCADE_SOUND=OFF
 fi
 cmake --build $BUILD --parallel $JOBS $*
 "

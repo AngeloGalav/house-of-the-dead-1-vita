@@ -1,61 +1,47 @@
 #!/usr/bin/env python3
-"""The Vita's LiveArea pictures (vita/sce_sys): the neutral icon of tools/make_neutral_icon.py (a red crosshair on a
-dark tile, drawn from scratch: no game art) as 8-bit palette PNGs, as the LiveArea wants them. Plain Python:
-    python3 vita/make_livearea.py"""
-import math, os, struct, zlib
+"""The Vita's home screen pictures (vita/sce_sys) from the art in assets/, at the console's sizes and as the 8-bit
+palette PNGs it wants (each a .png or a .jpg; two of one name: the newer). vita/build.sh runs it; needs Pillow:  python3 vita/make_livearea.py
+    icon             icon0.png     128 x 128   the bubble (the console rounds it: the corners are cut)
+    background1      bg.png        840 x 500   the LiveArea's background
+    logo             startup.png   280 x 158   the picture on the start button (whole, see-through round it)
+    background2      pic0.png      960 x 544   the screen while the game starts"""
+import os
+from PIL import Image
 
-OUT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "sce_sys")
-DARK, TILE, RED = (12, 12, 16), (28, 32, 44), (214, 40, 40)
-
-
-def mark(dx, dy, n):
-    """the crosshair of size n at (dx, dy) from its centre: its cover 0..1 (anti-aliased by 4x4 samples)"""
-    hit = 0
-    for sy in range(4):
-        for sx in range(4):
-            x, y = dx + (sx - 1.5) / 4, dy + (sy - 1.5) / 4
-            r = math.hypot(x, y)
-            ring = abs(r - n * 0.30) < n * 0.055
-            cross = (abs(x) < n * 0.035 or abs(y) < n * 0.035) and n * 0.12 < r < n * 0.42
-            hit += ring or cross or r < n * 0.05
-    return hit / 16
+HERE = os.path.dirname(os.path.abspath(__file__))
+ART, OUT = os.path.join(HERE, "..", "assets"), os.path.join(HERE, "sce_sys")
+# source, output, size, filled (else fitted inside), where the cut keeps the picture (0 left / top .. 1 right / bottom)
+PICTURES = [
+    ("icon", "icon0.png", (128, 128), True, (0.5, 0.5)),
+    ("background1", "livearea/contents/bg.png", (840, 500), True, (0.5, 0.5)),
+    ("logo", "livearea/contents/startup.png", (280, 158), False, (0.5, 0.5)),
+    ("background2", "pic0.png", (960, 544), True, (0.5, 0.5)),
+]
 
 
-def picture(w, h, n, tile):
-    cx, cy = (w - 1) / 2, (h - 1) / 2
-    px = []
-    for y in range(h):
-        for x in range(w):
-            dx, dy = x - cx, y - cy
-            base = DARK
-            if tile:   # the rounded tile behind the mark (the icon)
-                half = n / 2
-                ax, ay = abs(dx) - (half - n * 0.18), abs(dy) - (half - n * 0.18)
-                d = math.hypot(max(ax, 0), max(ay, 0)) + min(max(ax, ay), 0) - n * 0.18
-                if d < 0:
-                    base = TILE
-            else:      # a soft light behind it
-                g = math.exp(-(dx * dx + dy * dy) / (2 * (n * 0.6) ** 2))
-                base = tuple(int(DARK[i] + (TILE[i] - DARK[i]) * g) for i in range(3))
-            a = mark(dx, dy, n) if abs(dx) < n / 2 and abs(dy) < n / 2 else 0
-            c = tuple(int(base[i] + (RED[i] - base[i]) * a) for i in range(3))
-            px.append(tuple(v & ~3 for v in c))   # (fewer colours: a palette of at most 256)
-    return px
+def source(name):
+    found = [f for e in ("png", "jpg", "jpeg") if os.path.isfile(f := os.path.join(ART, f"{name}.{e}"))]
+    if not found:
+        raise SystemExit(f"no assets/{name}.png or .jpg")
+    return max(found, key=os.path.getmtime)
 
 
-def png8(path, w, h, px):
-    pal = sorted(set(px))
-    assert len(pal) <= 256, len(pal)
-    idx = {c: i for i, c in enumerate(pal)}
-    raw = b"".join(b"\0" + bytes(idx[px[y * w + x]] for x in range(w)) for y in range(h))
-    def chunk(t, d):
-        return struct.pack(">I", len(d)) + t + d + struct.pack(">I", zlib.crc32(t + d) & 0xFFFFFFFF)
-    data = (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", w, h, 8, 3, 0, 0, 0)) +
-            chunk(b"PLTE", b"".join(bytes(c) for c in pal)) + chunk(b"IDAT", zlib.compress(raw, 9)) + chunk(b"IEND", b""))
+sources = [source(p[0]) for p in PICTURES]   # (all there before anything is written)
+for file, (src, dst, (w, h), fill, (ax, ay)) in zip(sources, PICTURES):
+    im = Image.open(file).convert("RGBA")
+    if fill:
+        s = max(w / im.width, h / im.height)
+        cw, ch = w / s, h / s
+        x, y = (im.width - cw) * ax, (im.height - ch) * ay
+        out = im.convert("RGB").resize((w, h), Image.LANCZOS, box=(x, y, x + cw, y + ch))
+        out = out.quantize(256, method=Image.Quantize.MEDIANCUT, dither=Image.Dither.FLOYDSTEINBERG)
+    else:
+        s = min((w - 16) / im.width, (h - 16) / im.height)   # (a margin of 8 pixels)
+        fit = im.resize((round(im.width * s), round(im.height * s)), Image.LANCZOS)
+        out = Image.new("RGBA", (w, h), (0, 0, 0, 0))
+        out.paste(fit, ((w - fit.width) // 2, (h - fit.height) // 2))
+        out = out.quantize(256, method=Image.Quantize.FASTOCTREE)
+    path = os.path.join(OUT, dst)
     os.makedirs(os.path.dirname(path), exist_ok=True)
-    open(path, "wb").write(data)
-
-
-png8(os.path.join(OUT, "icon0.png"), 128, 128, picture(128, 128, 128, True))
-png8(os.path.join(OUT, "livearea/contents/bg.png"), 840, 500, picture(840, 500, 300, False))
-png8(os.path.join(OUT, "livearea/contents/startup.png"), 280, 158, picture(280, 158, 120, False))
+    out.save(path, optimize=True, bits=8)
+    print(f"{os.path.basename(file)} -> sce_sys/{dst} {w}x{h}, {os.path.getsize(path) // 1024} KB")

@@ -6,10 +6,11 @@
 FROM vitasdk/vitasdk@sha256:acd15285e1ae473e925c6f83fa41e2de45eb8b9e8ba89be7df03e194c35c11d3
 
 # vitaGL: the commit sh2-vita measured on a console. NO_DEBUG (no per-call error checks), NO_SPLASHSCREEN (no boot
-# splash); the README's "may crash" speed hacks left out. libvitaGL_debug.a: the same with its checks and every GL
-# error logged through sceClibPrintf (vita/build.sh gldebug).
+# splash), HAVE_VERTEX_LAYOUT_CACHE (a draw with the vertex layout of the last ones skips the shader patcher); the
+# README's "may crash" speed hacks left out. libvitaGL_debug.a: the same with its checks and every GL error
+# logged through sceClibPrintf (vita/build.sh gldebug).
 ARG VITAGL_COMMIT=c2b3b8ab9cf7a3b2a12671fffc09dcb7cd68c56c
-ARG VITAGL_FLAGS="NO_DEBUG=1 NO_SPLASHSCREEN=1"
+ARG VITAGL_FLAGS="NO_DEBUG=1 NO_SPLASHSCREEN=1 HAVE_VERTEX_LAYOUT_CACHE=1"
 ARG MUSASHI_COMMIT=313ebf1bd9f4d0d93341eb5ce21fd8a119e9dbdd
 ARG DR_LIBS_COMMIT=51e61d308dde6b437fce0c5fabb32cd86b40f4d7
 ARG STB_COMMIT=4e9b368bfc071e97206ea5c6adba68dd0cbf8897

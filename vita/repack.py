@@ -151,16 +151,67 @@ def rip_track(t, nxt, tmpdir):
     return wav
 
 
+def arcade_sound(arcade, dest, quality):
+    """The arcade board's sounds as recordings (vita/bake_arcade.cpp: made once here, the console only plays them)."""
+    repo = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..")
+    deps = os.environ.get("HOTD_DEPS", "")
+    if not (shutil.which("g++") and shutil.which("oggenc") and os.path.isdir(os.path.join(deps, "musashi"))):
+        print("arcade sound: skipped (run this through vita/repack.sh: the build container has what it needs)")
+        return
+    out = os.path.join(dest, "arcade_snd")
+    os.makedirs(out, exist_ok=True)
+    with tempfile.TemporaryDirectory() as tmp, zipfile.ZipFile(arcade) as z:
+        by = {os.path.basename(n).lower(): n for n in z.namelist()}
+        with open(os.path.join(tmp, "prog.bin"), "wb") as o:
+            o.write(z.read(by["epr-19720.31"]))
+        with open(os.path.join(tmp, "samples.bin"), "wb") as o:
+            o.write(z.read(by["mpr-19721.32"]) + z.read(by["mpr-19722.34"]))
+        inc = [f"-I{d}" for d in (deps + "/musashi", deps + "/m68kgen", repo + "/src/third_party/musashi_shims",
+                                  deps + "/mame_scsp", repo + "/src/audio/mame_shim", repo + "/src")]
+        flags = ["-O2", "-w", "-DHOTD_HAVE_ARCADE_SOUND", "-DM68K_EMULATE_INT_ACK=M68K_OPT_ON"] + inc
+        objs, jobs = [], []
+        for src in (deps + "/musashi/m68kcpu.c", deps + "/m68kgen/m68kops.c", deps + "/mame_scsp/scsp.cpp",
+                    deps + "/mame_scsp/scspdsp.cpp", repo + "/src/audio/sound_board.cpp", repo + "/src/audio/baked_board.cpp",
+                    repo + "/src/game/jukebox_measure.cpp", repo + "/vita/bake_arcade.cpp"):
+            o = os.path.join(tmp, os.path.basename(src) + ".o")
+            objs.append(o)
+            cc = ["gcc"] if src.endswith(".c") else ["g++", "-std=c++20"]
+            jobs.append(subprocess.Popen(cc + flags + ["-c", src, "-o", o]))
+        if any([j.wait() for j in jobs]):
+            sys.exit("arcade sound: the recorder did not compile")
+        tool = os.path.join(tmp, "bake")
+        subprocess.run(["g++", "-o", tool] + objs, check=True)
+        raw = os.path.join(tmp, "out")
+        os.makedirs(raw)
+        print("arcade sound: recording the sound board (some minutes) ...", flush=True)
+        subprocess.run([tool, os.path.join(tmp, "prog.bin"), os.path.join(tmp, "samples.bin"), raw,
+                        str(max(1, (os.cpu_count() or 4) // 2))], check=True)
+        jobs = [subprocess.Popen(["oggenc", "-Q", "-q", quality, "-o", os.path.join(out, f[:-4] + ".ogg"), os.path.join(raw, f)])
+                for f in sorted(os.listdir(raw)) if f.endswith(".wav")]
+        if any([j.wait() for j in jobs]):
+            sys.exit("arcade sound: oggenc failed")
+        for f in ("fx.bin", "songs.txt"):
+            shutil.copyfile(os.path.join(raw, f), os.path.join(out, f))
+    print(f"arcade sound: {out} ({sum(os.path.getsize(os.path.join(out, f)) for f in os.listdir(out)) // (1024 * 1024)} MB)")
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--arcade", required=True, help="the arcade ROM zip (MAME hotd, Revision A)")
-    ap.add_argument("--pc", required=True, help="the 1998 PC game: a .cue (or one of its .bin), or an installed folder")
+    ap.add_argument("--pc", help="the 1998 PC game: a .cue (or one of its .bin), or an installed folder")
     ap.add_argument("--out", required=True, help="where hotd-rewrithe/ is written")
     ap.add_argument("--no-music", action="store_true", help="leave the CD audio out")
     ap.add_argument("--quality", default="4", help="oggenc quality (default 4, about 128 kbit/s)")
+    ap.add_argument("--no-arcade-sound", action="store_true", help="leave the arcade board's sound out")
+    ap.add_argument("--only-arcade-sound", action="store_true", help="make only arcade_snd (for a console that has the rest)")
     a = ap.parse_args()
 
     dest = os.path.join(a.out, "hotd-rewrithe")
+    if a.only_arcade_sound:
+        arcade_sound(a.arcade, dest, a.quality)
+        return 0
+    if not a.pc:
+        ap.error("--pc is needed")
     pc_out = os.path.join(dest, "pc")
     os.makedirs(pc_out, exist_ok=True)
 
@@ -264,6 +315,8 @@ def main():
                 os.makedirs(os.path.join(pc_out, "Music"), exist_ok=True)
                 shutil.copyfile(v, os.path.join(pc_out, "Music", os.path.basename(v)))
         print(f"PC: {len(want) - bad} of {len(want)} files from {pc}")
+    if not a.no_arcade_sound:
+        arcade_sound(a.arcade, dest, a.quality)
     total = sum(os.path.getsize(os.path.join(r, f)) for r, _, fs_ in os.walk(dest) for f in fs_)
     print(f"done: {dest} ({total // (1024 * 1024)} MB). Copy the hotd-rewrithe folder to ux0:data/ on the Vita.")
     return 1 if bad else 0
