@@ -13,6 +13,7 @@
 #include "assets/sprites_pc.h"
 #include "render/overlay.h"
 
+#include <map>
 #include <array>
 #include <string>
 #include <algorithm>
@@ -161,6 +162,19 @@ private:
     void drawTotdNote(const Runtime& rt, int ww, int wh);   // rel130: totdNote's two lines
     // a line in the font of the game's score line (Score Display; the PC's with PC models) on a canvas of the 2D
     // picture's size, at an integer scale, with its shadow: its width
+    struct TextLine {   // a line of the score line's font (scoreText's arguments)
+        std::string s;
+        float x = 0, y = 0;
+        int sc = 1, align = 0;
+        std::array<uint8_t, 3> rgb{};
+        bool outline = false;
+        bool operator==(const TextLine&) const = default;
+    };
+    struct TextKept { unsigned tex = 0; int W = 0, H = 0, row0 = 0, row1 = 0; std::vector<TextLine> lines; };
+    TextKept textKept_[5];   // players 1-4's lines, the middle's
+    std::vector<uint8_t> textPx_;
+    void drawTextLines(const Runtime& rt, int slot, const std::vector<TextLine>& lines, int W, int H, int ww, int wh, float dx);
+    void drawPicture(unsigned tex, int W, int H, int ww, int wh, float dx, bool fit, int wide, int wideW, int row0, int row1);
     float scoreText(const Runtime& rt, std::vector<uint8_t>& dst, int W, int H, const std::string& s, float x, float y, int sc,
                     int align, const uint8_t rgb[3], bool measure);
     int barRows_ = -1;
@@ -181,6 +195,20 @@ private:
     bool keptOk(const Runtime& rt, int ww, int wh) const;
     bool drawKept(const Runtime& rt, const uint8_t* tiles, int ww, int wh, bool high, const float* clear);
 #endif
+    // drawPc2D's sprites as textured quads of the GPU, each picture a texture kept while it is used (vita: composing the
+    // 640 x 480 layer and sending it took 17-90 ms a frame on the console). target: the canvas it stood for (0 rgba_,
+    // 1 wideBg_, 2 wideTop_, 3 / 4 the sides); half: at half alpha; the part inside [x0, x1) x [y0, y1) is drawn
+    struct PcOp {
+        int target, id, x, y, x0, y0, x1, y1, half;
+        bool operator==(const PcOp& o) const = default;
+    };
+    struct PcTex { unsigned tex = 0; int ox = 0, oy = 0, w = 0, h = 0; uint64_t used = 0; };
+    std::vector<PcOp> pcOps_, pcBgOps_;
+    std::map<int, PcTex> pcTex_;   // id * 4 + the grey look * 2 + half
+    size_t pcTexBytes_ = 0;
+    uint64_t pcTexFrame_ = 0;
+    const PcTex& pcTexture(int id, bool half);
+    void drawPcOps(int target, int ww, int wh, float dx, int wideW);
     int uRect_ = -1;
     int uTint_ = -1;
     int uUV_ = -1;     // wide2d: the quad's texture range (kVs uUV)   // rainbow2: the sights in the rainbow (a > 0.5: the picture's brightest channel times rgb)
@@ -202,6 +230,11 @@ private:
     const uint8_t* bgSrc_ = nullptr;
     int bgW_ = 0, bgH_ = 0, handId_ = -1, splatCur_ = 0;
     uint64_t splatGen_ = 0, partsGen_ = ~0ull;
+    struct PartTex { unsigned tex = 0; uint64_t used = 0; };
+    std::map<uint64_t, PartTex> partKept_;   // a part's id -> its texture (kept while used lately: a list scrolled back)
+    uint64_t partFrame_ = 0;
+    std::string pauseKey_;                   // drawPause: what pausePx_ shows (drawn again only when it changes)
+    std::vector<uint8_t> pausePx_;
     std::vector<unsigned> partTex_;          // the focus / hover / help parts' textures
     std::vector<unsigned> animTex_;          // regallery: the Remake Gallery's fading parts (RemakeLayers::anim)
     uint64_t animGen_ = ~0ull;

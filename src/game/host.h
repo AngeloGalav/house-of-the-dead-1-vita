@@ -21,6 +21,14 @@ public:
     Runtime& runtime() { return *runtime_; }
     bool loaded() const { return runtime_ != nullptr; }   // (remakepages: before the first game: no runtime yet)
     Mem& mem() { return *mem_; }
+    // as before the first game: the last game's memory given back (vita: the Gallery needs it; the next game loads anew)
+    void unload()
+    {
+        runtime_.reset();
+        tgp_.reset();
+        std::vector<uint32_t>().swap(copro_);
+        mem_.reset();
+    }
 
 private:
     std::unique_ptr<Mem> mem_;

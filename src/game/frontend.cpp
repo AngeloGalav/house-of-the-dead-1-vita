@@ -764,6 +764,8 @@ void Frontend::langOverflow(const std::string& s, int x, int tw, int ww, const W
 // Escape: Pads::menuKey). The top of the main menu quits with Escape; a group (More Modes / Extras) goes back
 std::string Frontend::hintFor() const
 {
+    if (vitaUi())
+        return screen_ >= 15 && screen_ <= 19 ? "" : screen_ == 1 && !mainGroup_ ? "Cross Choose" : "Cross Choose    Circle Back";
     switch (screen_) {
     case 1: return mainGroup_ ? "Enter/A Choose    Esc/B Back" : "Enter/A Choose    Esc/B Quit";
     case 15: return "Type a name    Backspace/B Delete    Enter Done";
@@ -922,6 +924,18 @@ std::vector<Frontend::MainItem> Frontend::mainMenuItems()
         // uxpolish: Quit (and Escape / a pad's B) asks first, with the PC's own "Are you sure?" / Yes / No labels
         items.push_back({7, "", "Leave the game (asks first)", [this]() { screenQuit(); }});
     }
+    if (vitaUi()) {   // (no co-op, no keyboard, no program to leave; Circle goes back)
+        static const char* const kOut[] = {"Co-op", "The Typing of the Dead 0", "Back"};
+        items.erase(std::remove_if(items.begin(), items.end(), [](const Item& it) {
+            bool out = it.label == 7;
+            for (const char* k : kOut) out = out || (it.label < 0 && it.text == k);
+            return out;
+        }), items.end());
+        for (Item& it : items) {
+            if (it.text == "More Modes" && !it.heading) it.help = "Chapter Select, Survival and Sonic Mode";
+            if (it.text == "Survival") it.help = "Endless rounds, points to spend between them";
+        }
+    }
     // 0x421342..0x42142C: with the debug flag 0x5CD374 (Ctrl + SKIDMARX): chapter_select_check 0x422808, then Cheat
     // (handler 0x422784 -> 0x4228CC), Edit Char Stats (0x426188 -> 0x426190) and, with 0x5CE898 (Ctrl + CREATURE),
     // Creature Test (0x422230 -> 0x422324), as text (widget_set_text, not label ids)
@@ -1044,7 +1058,9 @@ void Frontend::addVersionTag()
 {
     // (setup2: a newer release is offered by the setup window's Update page, main.cpp; no message box here any more)
     if (style == kStyleRemake) {
-        Widget* v = rWidget(cw_ - 212, 6, 200, 14, &Frontend::drawRText, HOTD_VERSION_TEXT);
+        // (vita: the port's own version after the game's)
+        const std::string tag = vitaUi() ? std::string(HOTD_VERSION_TEXT) + "   Vita port " HOTD_VITA_PORT_VERSION_TEXT : HOTD_VERSION_TEXT;
+        Widget* v = rWidget(cw_ - 312, 6, 300, 14, &Frontend::drawRText, tag);
         v->id = 2;   // right-aligned
         v->user = int(0x8A827A);
         v->raw = true;
@@ -1103,6 +1119,12 @@ void Frontend::screenQuit()
 // ---- screen 22 (ours, playerpick): the players' quick choice before a local game (frontend.h askPlayers) ----
 void Frontend::askPlayers(const std::string& mode, std::function<void()> go, std::function<void()> back)
 {
+    if (vitaUi() && playersSet) {   // (one player: no question, and none left from other settings)
+        const int none[4] = {};
+        playersSet(1, none);
+        if (go) go();
+        return;
+    }
     if (!playersAsk || !playersAsk() || !playersGet || !playersSet) {   // (online, or no host hooks: as before)
         if (go) go();
         return;
@@ -1674,12 +1696,13 @@ void Frontend::screenGallery()
         w->help = row[c].help;
         setHandlers(w, act(row[c].action), &Frontend::hitText);
     }
-    text(g.pad ? "LB/RB: entry  L3: category  sticks: turn, pan  LT/RT: zoom  X: motion  Start: hide UI"
+    text(vitaUi() ? "L / R: entry   sticks: turn, pan   Square: motion   START: hide UI"
+               : g.pad ? "LB/RB: entry  L3: category  sticks: turn, pan  LT/RT: zoom  X: motion  Start: hide UI"
                : "Q/E: entry  Tab: category  drag: turn  right drag: pan  wheel: zoom  Space: motion  T: hide UI",
          0, 430, 0, 12, 0x800020);   // (polish: 4 higher, and the next one: the help line under them, not over them)
     // gallery blood / gallery dismemberment: the Gallery's own blood settings and the body parts' damage (keys), their
     // state over the window's top left
-    if (!g.pad)
+    if (!g.pad && !vitaUi())
         text("G: blood colour  N: rainbow  J: particles  Z: body part  X: its damage  Shift+Z: all whole", 0, 441, 0, 12, 0x800020);
     {
         std::string s = T("Blood:") + " " + T(g.blood) + g.bloodHex() + (g.particles ? std::string() : " " + T("(no particles)")) + "   ";
@@ -2587,6 +2610,7 @@ void Frontend::screenOptions()
 {
     if (style == kStyleRemake) {   // remakemenu: the "Game" tab of the settings pages
         optRows_ = optionsRows();
+        if (rowsTrim) rowsTrim(optRows_, "Options");
         if (rowsFilter)   // (fxux: the in-game Settings)
             rowsFilter(optRows_, "Options");
         remakeSettings(label(0xB), &optRows_, 0, [this]() { screenMainMenu(); });
@@ -2788,6 +2812,7 @@ void Frontend::screenOptions()
 // ---- ReWrithe's page (screen 100; ours, in the Options screen's style) ----
 void Frontend::screenExtras()
 {
+    if (rowsTrim) rowsTrim(extras, extrasTitle);
     if (rowsFilter)   // (fxux: the in-game Settings)
         rowsFilter(extras, extrasTitle);
     if (style == kStyleRemake) {   // remakemenu: the same rows on the Remake style's page
@@ -3220,6 +3245,7 @@ void Frontend::start()
 {
     px_ = py_ = 5;
     attractDue_ = false;
+    fadeReset_ = idleReset_ = true;   // (back from the attract: the time away was counted as idle and the menu faded at once)
     clickState_ = 0;
     clickTimer_ = -1;
     cursorFrame_ = 0;
@@ -3307,7 +3333,7 @@ void Frontend::pointerFrame(const FrontendInput& in, uint32_t nowMs)
         idleSince_ = nowMs;
     const uint32_t idleMs = uint32_t(debugItems_ ? 10 : 30) * 1000u;
     // (liveattract, user 2026-10-21: not in the Remake style: its background is the attract itself)
-    if (nowMs - idleSince_ >= idleMs && screen_ == 1 && style != kStyleRemake)
+    if (nowMs - idleSince_ >= idleMs && screen_ == 1 && style != kStyleRemake && !vitaUi())
         attractDue_ = true;
 }
 
@@ -3406,6 +3432,15 @@ void Frontend::splashTick(const FrontendInput& in, uint32_t nowMs)
             splashTime_ = nowMs;
             splash_ = splashLogoOnly_ ? -1 : 1;   // (liveattract: the Remake style's boot: the logo, then the attract)
         }
+        // vita: who made the port and what it is built on, after the logo (as sh2-vita's); then as before
+        if (splash_ != 0 && vitaUi())
+            splash_ = 2;
+    } else if (splash_ == 2) {
+        if (input || int(nowMs - splashTime_) > 3000) {
+            splashTime_ = nowMs;
+            splash_ = splashLogoOnly_ ? -1 : 1;
+            splashSprite_ = 0xAA;   // (this frame's picture already: the logo came back for one, as long as the art took)
+        }
     } else if (splash_ == 1) {
         splashSprite_ = 0xAA;
         if (input || int(nowMs - splashTime_) > 0x1388)
@@ -3431,7 +3466,8 @@ void Frontend::update(const FrontendInput& inRaw, uint32_t nowMs)
     // lighter, the rest at 1 - fade); the input that wakes it (a key, a click; the menu more than half gone) does
     // nothing else, a mouse move also moves the hand
     const bool mainShown = sc_ > 1 && screen_ == 1;
-    const bool reset = fadeReset_ || !mainShown;
+    // (a frame that took over a second, the menu's first: the player was not idle, they could not see it)
+    const bool reset = fadeReset_ || !mainShown || nowMs - fadeLastMs_ > 1000;
     if (reset || anyIn)
         lastInputMs_ = nowMs, fadeReset_ = false;
     const uint32_t dt = std::min<uint32_t>(nowMs - fadeLastMs_, 100);
@@ -3439,7 +3475,7 @@ void Frontend::update(const FrontendInput& inRaw, uint32_t nowMs)
     const bool waking = anyIn && fadeLin_ > 0.5f;
     if (reset)
         fadeLin_ = 0.0f;
-    else if (nowMs - lastInputMs_ >= 5000)
+    else if (nowMs - lastInputMs_ >= 5000 && !vitaUi())   // (vita: the main menu stays)
         fadeLin_ = std::min(1.0f, fadeLin_ + float(dt) / 600.0f);
     else
         fadeLin_ = std::max(0.0f, fadeLin_ - float(dt) / 450.0f);
@@ -3458,7 +3494,9 @@ void Frontend::update(const FrontendInput& inRaw, uint32_t nowMs)
     nowMs_ = nowMs;
     // padglyphs: Button Prompts: one family always (its usual pad), the keyboard always, or Auto (the device used last)
     const int forced = padForced_ ? 0 : promptChoiceStyle(promptChoice);
-    if (forced < 0) {
+    if (vitaUi()) {
+        padPrompts_ = true, padType_ = kPsVita;
+    } else if (forced < 0) {
         padPrompts_ = false;
     } else if (forced > 0) {
         padPrompts_ = true, padType_ = forced;
@@ -3578,6 +3616,11 @@ void Frontend::render(std::vector<uint8_t>& canvas)
     for (size_t i = 3; i < canvas.size(); i += 4)
         canvas[i] = opaque;
     canvas_ = &canvas;
+    if (splash_ == 2) {
+        vitaCredits(canvas);
+        canvas_ = nullptr;
+        return;
+    }
     if (splash_ >= 0) {   // 0x419F18
         if (sc_ == 1)
             splashSpr_.draw(canvas, splashSprite_, (cw_ - kWidth) / 2, 0, 0, 0, cw_, kHeight, cw_);
@@ -3740,6 +3783,10 @@ int frontendShot(const std::string& pcInstall, const std::string& png, int cx, i
         return findMods(dirs);
     }();
     hooks.modsRows = []() { return menuModRows(cfg, mods, nullptr, nullptr); };
+    if (Frontend::vitaUi()) {
+        for (const int k : kVitaTabs) fe.tabs.push_back(menuCategoryName(k));
+        fe.rowsTrim = [h = hooks](std::vector<Frontend::Extra>& rows, const std::string& title) { menuVitaRows(rows, title, cfg, h); };
+    } else
     for (int k = 0; k < kMenuCategories; ++k)
         fe.tabs.push_back(menuCategoryName(k));
     fe.sonicValue = []() { return std::string(sonicName(cfg.sonic)); };
@@ -3770,7 +3817,7 @@ int frontendShot(const std::string& pcInstall, const std::string& png, int cx, i
     fe.onTab = [&fe, hooks](int k) {   // (as the host's openCategory)
         fe.extras = menuCategoryRows(k, cfg, hooks);
         fe.extrasTitle = menuCategoryName(k);
-        fe.extrasTab = k;
+        fe.extrasTab = Frontend::vitaUi() ? int(std::find(std::begin(kVitaTabs), std::end(kVitaTabs), k) - std::begin(kVitaTabs)) : k;
         fe.extrasExit = nullptr;
         fe.screenExtras();
     };
@@ -3782,7 +3829,7 @@ int frontendShot(const std::string& pcInstall, const std::string& png, int cx, i
     if (const char* rg = std::getenv("HOTD_FE_REGIONS"))   // remake2: the arcade regions (the blood's art; main.cpp)
         fe.setArcadeRegions(rg);
     fe.setViewAspect(float(width) / float(std::max(1, height)));
-    fe.setOutputHeight(height);
+    fe.setOutputHeight(height, width);
     if (const char* sd = std::getenv("HOTD_FE_SPLAT"))   // blood2: the splatter's pattern (launcher.ini menublood; 0 the first)
         fe.splatSeed = uint32_t(std::strtoul(sd, nullptr, 10));
     // blood2: HOTD_FE_BLOOD=N (0 red .. 4 yellow) or RRGGBB (a custom colour, 6 hex digits): the menu's blood colour
@@ -3914,7 +3961,7 @@ int frontendShot(const std::string& pcInstall, const std::string& png, int cx, i
         const int cat = screen == 3 ? 0 : screen == 115 ? kCatSystem : screen - 10;   // (3: Video; 115: System)
         fe.extras = menuCategoryRows(cat, cfg, hooks);
         fe.extrasTitle = menuCategoryName(cat);
-        fe.extrasTab = cat;
+        fe.extrasTab = Frontend::vitaUi() ? int(std::find(std::begin(kVitaTabs), std::end(kVitaTabs), cat) - std::begin(kVitaTabs)) : cat;
         fe.extrasPage = pg;
         fe.screenExtras();
     } else if (screen == 19) {   // the Gallery's Cut-scenes page (the host's list; HOTD_FE_PAGE: the chosen row)

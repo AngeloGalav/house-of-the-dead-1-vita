@@ -18,6 +18,7 @@
 #include "game/preview_art.h"
 
 #include <algorithm>
+#include <utility>
 #include <cctype>
 #include <cstdlib>
 #include <cstring>
@@ -1315,6 +1316,69 @@ bool isMenuLanguageName(const std::string& text)
     return false;
 }
 
+void menuVitaRows(std::vector<X>& rows, const std::string& title, LaunchConfig& c, const MenuHooks& h)
+{
+    auto only = [&](std::vector<X>& r, const std::vector<std::string>& names) {   // these rows, in this order
+        std::vector<X> out;
+        for (const std::string& n : names)
+            for (const X& x : r)
+                if (x.name == n) {
+                    out.push_back(x);
+                    break;
+                }
+        r.swap(out);
+    };
+    auto without = [&](const std::vector<std::string>& starts) {
+        rows.erase(std::remove_if(rows.begin(), rows.end(), [&](const X& x) {
+            for (const std::string& s : starts)
+                if (x.name.rfind(s, 0) == 0) return true;
+            return false;
+        }), rows.end());
+    };
+    auto rename = [&](const std::string& from, const std::string& to, const std::string& help) {
+        for (X& x : rows)
+            if (x.name == from) x.name = to, x.help = help.empty() ? x.help : help;
+    };
+    if (title == "Options") {
+        std::vector<X> more = menuCategoryRows(kCatGameplay, c, h);
+        only(more, {"Chapter Retry", "Edge Reload", "Hold to Skip Cut-scenes", "Score Display", "Boss Names", "Character Select",
+                    "Attract Gore", "FBI Screen", "PC Start-up Screens"});
+        for (X& x : more)
+            if (x.name == "Edge Reload") x.help = "Moving the crosshair onto the screen's edge reloads, no shot needed";
+        without({"Controller Config", "Sound Effects", "Music", "SFX", "Sfx"});
+        rows.erase(std::remove_if(rows.begin(), rows.end(), [](const X& x) { return x.value && x.value().find('%') != std::string::npos; }),
+                   rows.end());   // (the volumes: the Audio page's)
+        rows.insert(rows.end(), more.begin(), more.end());
+        return;
+    }
+    if (title == menuCategoryName(kCatVideo))
+        only(rows, {"Models", "Aspect", "Widen 2D Screens", "Show Crosshairs", "Hit Sparks", "Gun Muzzle Flash", "Shot Flash Size",
+                    "Blood Particles", "Hit Marks", "Transparency", "Game Gamma", "Menu Gamma", "Black Level", "Reset to Defaults"});
+    else if (title == menuCategoryName(kCatAudio)) {
+        only(rows, {"Sound", "Sound Effects Volume", "Music", "Music Volume", "Menu Music", "Reload Voice", "Reset to Defaults"});
+        for (X& x : rows)   // (Auto is the PC's sound here: two choices)
+            if (x.name == "Sound") {
+                x.value = [&c]() { return std::string(c.sound == 1 ? "Arcade" : "PC"); };
+                x.click = x.clickBack = [&c, h]() { c.sound = c.sound == 1 ? 2 : 1; if (h.save) h.save(); };
+                x.help = "The sounds and the music: the arcade's (recorded from its sound board) or the 1998 PC game's";
+                x.choices = {"PC", "Arcade"};
+            }
+    }
+    else if (title == menuCategoryName(kCatControls)) {
+        only(rows, {"Keys & Buttons", "Controller: Player 1", "Buttons", "Aiming", "Reset to Defaults"});   // (or renamed already)
+        rename("Keys & Buttons", "Buttons", "Change the buttons (fire, reload, start, pause)");
+        rename("Controller: Player 1", "Aiming", "The sticks' speed, their dead zone and the feel of the crosshair");
+    } else if (title == menuCategoryName(kCatSystem))
+        only(rows, {"Language", "What's New", "Reset to Defaults"});
+    else if (title == "Buttons" || title == "Keys & Buttons") {
+        without({"Player", "Key: ", "Reset Keys", "Reset Everyone", "Pad: Gyro Hold"});
+        bool seen = false;   // (the status line was on both of the page's halves)
+        rows.erase(std::remove_if(rows.begin(), rows.end(), [&](const X& x) { return x.name == "Status" && std::exchange(seen, true); }), rows.end());
+    }
+    else if (title == "Aiming" || title == "Controller: Player 1")
+        without({"Pad", "Style", "Gyro", "Trackpad", "Touchpad", "Shake", "Trigger", "Adaptive", "Vibration", "Aim Test", "Light Gun", "Shoot Button"});
+}
+
 std::vector<Frontend::Extra> menuAdvancedRows(LaunchConfig& c, const MenuHooks& h)
 {
     const auto save = [h]() { if (h.save) h.save(); };
@@ -1432,7 +1496,7 @@ std::vector<Frontend::Extra> menuBindRows(int p, LaunchConfig& c, BindCapture& c
                    },
                    "Whose keys and buttons these are (click: the next player)"};
     const X status{"Status", [&cap]() {
-                       std::string m = cap.message.empty() ? std::string("Click a row") : cap.message;
+                       std::string m = !cap.message.empty() ? cap.message : std::string(Frontend::vitaUi() ? "Choose a row" : "Click a row");
                        if (cap.active())
                            m += " " + std::to_string(cap.secondsLeft(SDL_GetTicks())) + "s";
                        return m.size() > 22 ? util::utf8Head(m, 21) + "." : m;

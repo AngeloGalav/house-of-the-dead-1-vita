@@ -12,6 +12,9 @@
 #include <cctype>
 #include <cmath>
 #include <cstddef>
+#ifdef __vita__
+#include <SDL3/SDL_log.h>
+#endif
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -1060,6 +1063,7 @@ bool Renderer::init(std::string& err)
         gl::Uniform1i(gl::GetUniformLocation(pr, "uSortKeys"), 8);
 #ifdef __vita__
         gl::Uniform1i(gl::GetUniformLocation(pr, "uLuma2"), 9);
+        gl::Uniform1i(gl::GetUniformLocation(pr, "uColTab"), 10);
 #endif
         return pr;
     };
@@ -1144,6 +1148,9 @@ bool Renderer::init(std::string& err)
     uM2SpecScale_ = gl::GetUniformLocation(program_, "uM2SpecScale");
     uM2SpecCtl_ = gl::GetUniformLocation(program_, "uM2SpecCtl");
     uCamFwd_ = gl::GetUniformLocation(program_, "uCamFwd");
+#ifdef __vita__
+    initArc();
+#endif
     return true;
 }
 
@@ -1163,6 +1170,13 @@ void Renderer::shutdown()
     while (!stages_.empty()) release(*stages_.begin()->first);
     if (palAnim_) gl::DeleteTextures(1, &palAnim_);
     palAnim_ = 0;
+#ifdef __vita__
+    for (ArcProgram& a : arc_) {
+        if (a.program) gl::DeleteProgram(a.program);
+        a = ArcProgram{};
+    }
+    arcOk_ = false;
+#endif
     for (gl::GLuint* t : {&spareUint_, &spareFloat_, &spareArray_})
         if (*t) { gl::DeleteTextures(1, t); *t = 0; }
 }
@@ -1170,6 +1184,12 @@ void Renderer::shutdown()
 void Renderer::setPaletteAnimation(const uint16_t* entries)
 {
     static const uint16_t none[1024] = {};
+#ifdef __vita__
+    if (std::memcmp(animCpu_, entries ? entries : none, sizeof animCpu_) == 0 && palAnimSent_) return;
+    std::memcpy(animCpu_, entries ? entries : none, sizeof animCpu_);
+    palAnimSent_ = true;
+    ++tabStamp_;
+#endif
     gl::ActiveTexture(gl::TEXTURE0 + 3);
     gl::BindTexture(gl::TEXTURE_2D, palAnim_);
     gl::PixelStorei(gl::UNPACK_ALIGNMENT, 1);
@@ -1218,9 +1238,226 @@ void Renderer::vertexLayout()
     gl::VertexAttribIPointer(6, 1, gl::UNSIGNED_SHORT, st, off(offsetof(Vertex, palette)));
     gl::VertexAttribIPointer(7, 1, gl::UNSIGNED_SHORT, st, off(offsetof(Vertex, lodCoef)));
     for (gl::GLuint i = 0; i < 8; ++i) gl::EnableVertexAttribArray(i);
+#ifdef __vita__
+    gl::VertexAttribPointer(8, 1, gl::FLOAT, gl::FALSE_, st, off(offsetof(Vertex, plane)));
+    gl::EnableVertexAttribArray(8);
+#endif
 }
 
 #ifdef __vita__
+// ---- vita: the arcade polygons' own programs (render/vita_shaders.cpp kArcVs / kArcFs) ----------------------------
+
+void Renderer::arcVertices(const Vertex* v, size_t n, std::vector<ArcVertex>& out)
+{
+    const size_t at = out.size();
+    out.resize(at + n);
+    for (size_t i = 0; i < n; ++i) {
+        const Vertex& a = v[i];
+        ArcVertex& b = out[at + i];
+        std::copy_n(a.pos, 3, b.pos);
+        const bool mu = (a.flags & kMirrorU) != 0, mv = (a.flags & kMirrorV) != 0;
+        const int w = std::max<int>(a.rect[2], 1) * (mu ? 2 : 1), h = std::max<int>(a.rect[3], 1) * (mv ? 2 : 1);
+        b.uv[0] = a.uv[0] / float(w), b.uv[1] = a.uv[1] / float(h);
+        for (int k = 0; k < 3; ++k) b.normal[k] = int16_t(std::lround(std::clamp(a.normal[k], -1.0f, 1.0f) * 32767.0f));
+        b.normal[3] = 0;
+        b.rect[0] = uint16_t((a.layer & 1) * 2048 + ((a.rect[0] - 2048) & 2047));
+        b.rect[1] = uint16_t((a.rect[1] - 1024) & 1023);
+        b.rect[2] = uint16_t(w), b.rect[3] = uint16_t(h);
+        b.bits[0] = mu ? 1 : 2, b.bits[1] = mv ? 1 : 2;
+        b.bits[2] = uint8_t((a.flags >> kLayerShift) & 3), b.bits[3] = (a.flags & kDoubleSided) ? 1 : 0;
+        const bool tex = (a.flags & kTextured) != 0;
+        b.col[0] = uint8_t((a.flags >> 8) & 31), b.col[1] = tex ? uint8_t(a.color[3] & 127) : uint8_t(128);
+        b.col[2] = tex ? 1 : 0;
+        b.col[3] = uint8_t((tex && (a.flags & kTranslucent) ? 1 : 0) + ((a.flags & kChecker) ? 2 : 0));
+        b.pal = a.palette, b.pad = 0;
+        b.plane = a.plane;
+    }
+}
+
+const Vertex* Renderer::pcMarked(const GpuStage& g, const Vertex* v, size_t n, std::vector<Vertex>& tmp)
+{
+    tmp.assign(v, v + n);
+    for (size_t t = 0; t + 2 < n; t += 3) {
+        Vertex* a = &tmp[t];
+        bool clear = false;
+        if ((a->flags & kTextured) && a->layer < g.pcClear.size()) {
+            const auto& m = g.pcClear[a->layer];
+            const float u0 = std::min({a[0].uv[0], a[1].uv[0], a[2].uv[0]}), u1 = std::max({a[0].uv[0], a[1].uv[0], a[2].uv[0]});
+            const float v0 = std::min({a[0].uv[1], a[1].uv[1], a[2].uv[1]}), v1 = std::max({a[0].uv[1], a[1].uv[1], a[2].uv[1]});
+            const bool all = u0 < 0 || v0 < 0 || u1 > 256 || v1 > 256;   // (repeated: the whole page)
+            const int x0 = all ? 0 : std::min(31, int(u0) >> 3), x1 = all ? 31 : std::min(31, int(u1) >> 3);
+            const int y0 = all ? 0 : std::min(31, int(v0) >> 3), y1 = all ? 31 : std::min(31, int(v1) >> 3);
+            const uint32_t bits = (x1 == 31 ? 0xFFFFFFFFu : (1u << (x1 + 1)) - 1) & ~((1u << x0) - 1);
+            for (int y = y0; y <= y1 && !clear; ++y) clear = (m[size_t(y)] & bits) != 0;
+        }
+        for (int k = 0; k < 3; ++k) a[k].flags = uint16_t(clear ? a[k].flags | kTranslucent : a[k].flags & ~kTranslucent);
+    }
+    return tmp.data();
+}
+
+// the PC's polygons as kArcVs reads them: the page's place in the atlas is the texture's rectangle, an untextured polygon's
+// colour a texel of the colour page (RGB565 by place), the plane from its first corner
+void Renderer::pcVertices(const GpuStage& g, const Vertex* v, size_t n, std::vector<ArcVertex>& out)
+{
+    const size_t at = out.size();
+    out.resize(at + n);
+    for (size_t i = 0; i < n; ++i) {
+        const Vertex& a = v[i];
+        const Vertex& c = v[i / 3 * 3];
+        const Vertex* t = i / 3 * 3 + 2 < n ? &c : nullptr;
+        ArcVertex& b = out[at + i];
+        std::memset(&b, 0, sizeof b);
+        std::copy_n(a.pos, 3, b.pos);
+        const bool tex = (a.flags & kTextured) != 0;
+        int page = a.layer;
+        if (tex) {
+            bool inside = t != nullptr;
+            for (int k = 0; k < 3 && inside; ++k)
+                inside = t[k].uv[0] >= 0 && t[k].uv[0] <= 256 && t[k].uv[1] >= 0 && t[k].uv[1] <= 256;
+            // (within its page: a hair inside its edges, so 256 is not read as the next repeat's 0)
+            for (int k = 0; k < 2; ++k) b.uv[k] = (inside ? std::clamp(a.uv[k], 0.03f, 255.97f) : a.uv[k]) / 256.0f;
+        } else {
+            const int r = a.color[0] >> 3, gr = a.color[1] >> 2, bl = a.color[2] >> 3, k = r << 11 | gr << 5 | bl;
+            page = g.pcPages;
+            b.uv[0] = (float(k & 255) + 0.5f) / 256.0f, b.uv[1] = (float(k >> 8) + 0.5f) / 256.0f;
+        }
+        for (int k = 0; k < 3; ++k) b.normal[k] = int16_t(std::lround(std::clamp(a.normal[k], -1.0f, 1.0f) * 32767.0f));
+        b.rect[0] = uint16_t(page % g.pcCols * 256), b.rect[1] = uint16_t(page / g.pcCols * 256);
+        b.rect[2] = b.rect[3] = 256;
+        b.bits[0] = b.bits[1] = 2;
+        b.bits[2] = uint8_t((a.flags >> kLayerShift) & 3), b.bits[3] = (a.flags & kDoubleSided) ? 1 : 0;
+        b.col[2] = 1;
+        b.pal = 0xFFFF;
+        b.plane = a.normal[0] * c.pos[0] + a.normal[1] * c.pos[1] + a.normal[2] * c.pos[2];
+    }
+}
+
+void Renderer::arcLayout()
+{
+    const gl::GLsizei st = sizeof(ArcVertex);
+    auto off = [](size_t o) { return reinterpret_cast<const void*>(o); };
+    gl::VertexAttribPointer(0, 3, gl::FLOAT, gl::FALSE_, st, off(offsetof(ArcVertex, pos)));
+    gl::VertexAttribPointer(1, 2, gl::FLOAT, gl::FALSE_, st, off(offsetof(ArcVertex, uv)));
+    gl::VertexAttribPointer(2, 3, 0x1402 /* GL_SHORT */, gl::TRUE_, st, off(offsetof(ArcVertex, normal)));
+    gl::VertexAttribIPointer(3, 4, gl::UNSIGNED_SHORT, st, off(offsetof(ArcVertex, rect)));
+    gl::VertexAttribIPointer(4, 4, gl::UNSIGNED_BYTE, st, off(offsetof(ArcVertex, bits)));
+    gl::VertexAttribIPointer(5, 4, gl::UNSIGNED_BYTE, st, off(offsetof(ArcVertex, col)));
+    gl::VertexAttribIPointer(6, 1, gl::UNSIGNED_SHORT, st, off(offsetof(ArcVertex, pal)));
+    gl::VertexAttribPointer(7, 1, gl::FLOAT, gl::FALSE_, st, off(offsetof(ArcVertex, plane)));
+    for (gl::GLuint i = 0; i < 8; ++i) gl::EnableVertexAttribArray(i);
+}
+
+void Renderer::initArc()
+{
+    arcOk_ = false;
+    if (std::getenv("HOTD_VITA_WFS") || std::getenv("HOTD_VITA_FILTER")) return;   // (the general programs, to measure or compare)
+    static const char* const kFs[4] = {"//vita: arcade fs", "//vita: arcade cut fs", "//vita: pc fs", "//vita: pc cut fs"};
+    std::string e;
+    const gl::GLuint vs = compile(gl::VERTEX_SHADER, "//vita: arcade vs", e);
+    bool ok = vs != 0;
+    for (int i = 0; i < 4 && ok; ++i) {
+        const gl::GLuint fs = compile(gl::FRAGMENT_SHADER, kFs[i], e);
+        if (!fs) { ok = false; break; }
+        ArcProgram& a = arc_[i];
+        a = ArcProgram{};
+        a.program = gl::CreateProgram();
+        gl::AttachShader(a.program, vs);
+        gl::AttachShader(a.program, fs);
+        gl::LinkProgram(a.program);
+        gl::DeleteShader(fs);
+        gl::GLint linked = 0;
+        gl::GetProgramiv(a.program, gl::LINK_STATUS, &linked);
+        a.item = gl::GetUniformLocation(a.program, "uI");
+        a.light = gl::GetUniformLocation(a.program, "uM2");
+        a.fade = gl::GetUniformLocation(a.program, "uFade");
+        ok = linked && a.item > 0 && a.light > 0 && a.fade > 0;
+        if (!ok) e = std::string(kFs[i]) + ": not linked";
+        if (!ok) break;
+        gl::UseProgram(a.program);
+        gl::Uniform1i(gl::GetUniformLocation(a.program, "uLayers"), 0);
+        if (i > 1) continue;   // (the PC's: no tables)
+        gl::Uniform1i(gl::GetUniformLocation(a.program, "uLumaT"), 9);
+        gl::Uniform1i(gl::GetUniformLocation(a.program, "uColTab"), 10);
+    }
+    if (vs) gl::DeleteShader(vs);
+    if (!ok)
+        for (ArcProgram& a : arc_) {
+            if (a.program) gl::DeleteProgram(a.program);
+            a = ArcProgram{};
+        }
+    arcOk_ = ok;
+    gl::UseProgram(program_);
+    SDL_Log("vita: the arcade polygons' own programs: %s", ok ? "on" : ("off, the general ones instead: " + e).c_str());
+}
+
+// an item's uniforms (kArcVs uI): 0-3 the clip matrix's rows (model space in); 4-6 the object's turn, its place from the
+// eye in w; 7-9 the normals' (7 w: over 0 a squashed object, the least length squared a normal has); 10 its place from
+// the eye, the eye's height; 11 one over the picture's scale, a layer's step along the line of sight; 12 the push, the
+// eye's own clip z, the depth bias, a layer's; 13 the floor's rule, its height, the rule's slope and most; 14 the
+// texture's scroll (texels), one colour for the whole object (-1 none), the row drawn for entry 1023; 15 the
+// light, whether its table is known; 16 the camera's forward, the light along it; 17 the other light and its ambient;
+// 18 one over the atlas's size (texels); 19 what the back faces are told by, the row drawn for entry 583
+void Renderer::arcItem(const DrawItem& it, const GpuSet& s, const RenderOptions& opt, float o[20][4]) const
+{
+    const float* R = it.placement->rot;
+    const float* T = it.placement->pos;
+    for (int k = 0; k < 4; ++k) {   // (arcVp_ is column-major)
+        const float row[4] = {arcVp_[k], arcVp_[4 + k], arcVp_[8 + k], arcVp_[12 + k]};
+        for (int j = 0; j < 3; ++j) o[k][j] = row[0] * R[j] + row[1] * R[3 + j] + row[2] * R[6 + j];
+        o[k][3] = row[0] * T[0] + row[1] * T[1] + row[2] * T[2] + row[3];
+    }
+    for (int i = 0; i < 3; ++i) {
+        for (int j = 0; j < 3; ++j) o[4 + i][j] = o[7 + i][j] = R[i * 3 + j];
+        o[4 + i][3] = o[10][i] = T[i] - arcEye_[i];
+        o[7 + i][3] = 0.0f;
+    }
+    // the turn's columns; a singular one (the shadows, flat on the floor): the normals by its cofactors
+    float c[3][3], len[3];
+    for (int j = 0; j < 3; ++j) {
+        for (int i = 0; i < 3; ++i) c[j][i] = R[i * 3 + j];
+        len[j] = std::sqrt(c[j][0] * c[j][0] + c[j][1] * c[j][1] + c[j][2] * c[j][2]);
+    }
+    auto cross = [](const float* a, const float* b, float* r) {
+        r[0] = a[1] * b[2] - a[2] * b[1], r[1] = a[2] * b[0] - a[0] * b[2], r[2] = a[0] * b[1] - a[1] * b[0];
+    };
+    float x[3][3];
+    cross(c[1], c[2], x[0]), cross(c[2], c[0], x[1]), cross(c[0], c[1], x[2]);
+    const float m = std::max({len[0], len[1], len[2]});
+    const bool pc = s.shading == Shading::DirectRgba;   // (the PC's: no light, and its flat objects are never back faces)
+    if (!pc && std::abs(c[0][0] * x[0][0] + c[0][1] * x[0][1] + c[0][2] * x[0][2]) <= 1e-3f * m * m * m) {
+        for (int i = 0; i < 3; ++i)
+            for (int j = 0; j < 3; ++j) o[7 + i][j] = x[j][i];
+        const float least = 1e-5f * std::pow(len[0] * len[1] * len[2], 2.0f / 3.0f);
+        o[7][3] = std::max(least * least, 1e-30f);
+    }
+    o[10][3] = arcEye_[1];
+    o[11][0] = 1.0f / arcScale_[0], o[11][1] = 1.0f / arcScale_[1], o[11][2] = 1.0f, o[11][3] = 0.05f * len[0];
+    o[12][0] = it.push, o[12][1] = arcVp_[14] + arcVp_[2] * arcEye_[0] + arcVp_[6] * arcEye_[1] + arcVp_[10] * arcEye_[2];
+    o[12][2] = it.depthBias * arcNear_, o[12][3] = 1e-5f * arcNear_;
+    const int rule = int(it.floorPull);
+    o[13][0] = float(rule), o[13][1] = it.floorY, o[13][2] = rule == 2 ? 0.3f : 2.2f, o[13][3] = rule == 2 ? 3.0f : 14.0f;
+    o[14][0] = o[14][1] = 0.0f;
+    if (!pc && !uvScroll_.empty())
+        if (auto sc = uvScroll_.find(it.model->key); sc != uvScroll_.end()) o[14][0] = sc->second[0], o[14][1] = sc->second[1];
+    // (the rows drawn for the entries 1023, the blood, and 583, the Magician's colour: their own unless replaced)
+    const int over = overRow(it.palOver);
+    const float blood = opt.rainbowSync >= 0 && opt.rainbow != 0 && opt.rainbow != 3 ? float(opt.rainbowSync) : 1023.0f;
+    const float magician = over > 0 ? float(over) : 583.0f;
+    o[14][2] = pc || it.flat >= 1024 ? -1.0f : it.flat == 1023 ? blood : it.flat == 583 ? magician : float(int(it.flat));
+    o[14][3] = blood;
+    const float* l = it.hasLight ? it.light : s.lightDir;
+    std::copy_n(l, 3, o[15]);
+    o[15][3] = !pc && s.lightKnown && opt.lighting ? 1.0f : 0.0f;
+    std::copy_n(arcFwd_, 3, o[16]);
+    o[16][3] = l[0] * arcFwd_[0] + l[1] * arcFwd_[1] + l[2] * arcFwd_[2];
+    const float* d = opt.lightDir;
+    const float dl = std::max(std::sqrt(d[0] * d[0] + d[1] * d[1] + d[2] * d[2]), 1e-6f);
+    for (int k = 0; k < 3; ++k) o[17][k] = d[k] / dl;
+    o[17][3] = opt.lighting ? opt.ambient : 1.0f;
+    o[18][0] = 1.0f / s.atlas[0], o[18][1] = 1.0f / s.atlas[1], o[18][2] = o[18][3] = 0.0f;
+    o[19][0] = opt.cull ? 0.5f : -1.0f, o[19][1] = magician, o[19][2] = o[19][3] = 0.0f;
+}
+
 const Vertex* Renderer::solidFirst(const Vertex* v, size_t n, std::vector<Vertex>& tmp, int& solid)
 {
     auto cut = [&](size_t t) {
@@ -1260,6 +1497,10 @@ void Renderer::uploadModel(const StageData& stage, const Model& model)
     gl::BindVertexArray(vao);
     gl::GenBuffers(1, &vbo);
     gl::BindBuffer(gl::ARRAY_BUFFER, vbo);
+#ifdef __vita__
+    std::vector<ArcVertex> arc;
+    if (!g.arc)
+#endif
     gl::BufferData(gl::ARRAY_BUFFER, gl::GLsizeiptr(total * sizeof(Vertex)), nullptr, gl::STATIC_DRAW);
     g.chunks.push_back({vao, vbo});
     const int chunk = int(g.chunks.size());
@@ -1272,12 +1513,27 @@ void Renderer::uploadModel(const StageData& stage, const Model& model)
         const Vertex* v = replPatched(g, m, tmp);
         ranges.push_back({int(at), int(m.vertices.size()), m.textureSet, m.variant, m.blend, chunk});
 #ifdef __vita__
-        std::vector<Vertex> sorted;
+        std::vector<Vertex> sorted, marked;
+        if (g.pc) v = pcMarked(g, v, m.vertices.size(), marked);
         v = solidFirst(v, m.vertices.size(), sorted, ranges.back().solid);
+        if (g.arc) {
+            if (g.pc) pcVertices(g, v, m.vertices.size(), arc);
+            else arcVertices(v, m.vertices.size(), arc);
+            at += m.vertices.size();
+            continue;
+        }
 #endif
         gl::BufferSubData(gl::ARRAY_BUFFER, gl::GLintptr(at * sizeof(Vertex)), gl::GLsizeiptr(m.vertices.size() * sizeof(Vertex)), v);
         at += m.vertices.size();
     }
+#ifdef __vita__
+    if (g.arc) {
+        gl::BufferData(gl::ARRAY_BUFFER, gl::GLsizeiptr(arc.size() * sizeof(ArcVertex)), arc.data(), gl::STATIC_DRAW);
+        arcLayout();
+        gl::BindVertexArray(0);
+        return;
+    }
+#endif
     vertexLayout();
     gl::BindVertexArray(0);
 }
@@ -1300,6 +1556,24 @@ void Renderer::upload(const StageData& stage)
         for (const auto& [key, model] : stage.models)
             for (const char* p : {"onnatama"})
                 if (model.name.rfind(p, 0) == 0) { g.modelDepth.emplace(key, kDepthBuffer); break; }
+#ifdef __vita__
+    g.arc = arcOk_ && stage.source == Source::Arcade && repl.models.empty();
+    for (const TextureSet& ts : stage.textureSets)   // (as the loader packs them: two sheets of 1024 x 1024 bytes)
+        g.arc = g.arc && ts.shading == Shading::Model2Indexed && ts.width == 1024 && ts.height == 1024 && ts.layers.size() == 2;
+    if (arcOk_ && stage.source == Source::PC && repl.models.empty() && stage.textureSets.size() == 1 &&
+        stage.textureSets[0].width == 256 && stage.textureSets[0].height == 256 && stage.textureSets[0].layers.size() < 256) {
+        const auto& pages = stage.textureSets[0].layers;
+        g.arc = g.pc = true;
+        g.pcPages = int(pages.size());
+        g.pcCols = std::min(g.pcPages + 1, 16), g.pcRows = (g.pcPages + g.pcCols) / g.pcCols;   // (as gl_vita.cpp vTexImage3D)
+        for (const auto& px : pages) {
+            std::array<uint32_t, 32> m{};
+            for (size_t i = 0; i < 65536 && i * 4 + 3 < px.size(); ++i)
+                if (px[i * 4 + 3] < 128) m[i >> 11] |= 1u << ((i & 255) >> 3);
+            g.pcClear.push_back(m);
+        }
+    }
+#endif
     // perf (2026-10-16): the meshes go straight into the buffer (was a CPU copy of every vertex first)
     size_t total = 0;
     for (const auto& [key, model] : stage.models) {
@@ -1323,7 +1597,12 @@ void Renderer::upload(const StageData& stage)
     gl::BindBuffer(gl::ARRAY_BUFFER, g.vbo);
     // compat (2026-10-29, Mesa's debug output: "glBufferSubData to update a GL_STATIC_DRAW buffer", every frame of the
     // menu's live attract): the generated skins are rewritten each frame (updateModel): DYNAMIC_DRAW is the right hint
+#ifdef __vita__
+    std::vector<ArcVertex> arc;
+    gl::BufferData(gl::ARRAY_BUFFER, gl::GLsizeiptr(total * (g.arc ? sizeof(ArcVertex) : sizeof(Vertex))), nullptr, gl::STATIC_DRAW);
+#else
     gl::BufferData(gl::ARRAY_BUFFER, gl::GLsizeiptr(total * sizeof(Vertex)), nullptr, gl::DYNAMIC_DRAW);
+#endif
     {
         size_t at = 0;
         for (const auto& [key, model] : stage.models) {
@@ -1341,14 +1620,29 @@ void Renderer::upload(const StageData& stage)
                 std::vector<Vertex> tmp;
                 const Vertex* v = replPatched(g, m, tmp);
 #ifdef __vita__
-                std::vector<Vertex> sorted;
+                std::vector<Vertex> sorted, marked;
+                if (g.pc) v = pcMarked(g, v, m.vertices.size(), marked);
                 v = solidFirst(v, m.vertices.size(), sorted, g.models[key][k++].solid);   // (the ranges made above)
+                if (g.arc) {
+                    arc.clear();
+                    if (g.pc) pcVertices(g, v, m.vertices.size(), arc);
+                    else arcVertices(v, m.vertices.size(), arc);
+                    gl::BufferSubData(gl::ARRAY_BUFFER, gl::GLintptr(at * sizeof(ArcVertex)),
+                                      gl::GLsizeiptr(arc.size() * sizeof(ArcVertex)), arc.data());
+                    at += m.vertices.size();
+                    continue;
+                }
 #endif
                 gl::BufferSubData(gl::ARRAY_BUFFER, gl::GLintptr(at * sizeof(Vertex)), gl::GLsizeiptr(m.vertices.size() * sizeof(Vertex)), v);
                 at += m.vertices.size();
             }
         }
     }
+#ifdef __vita__
+    // vita: no sort keys: its world programs do not read them (they were 64 bytes a triangle, ~6 MB a chapter)
+    if (g.arc) arcLayout();
+    else vertexLayout();
+#else
     {   // Draw Depth "Arcade Sort": the triangles' sort keys, in the vertex buffer's order (one per 3 vertices)
         std::vector<float> keys;
         keys.reserve(total / 3 * 16);
@@ -1372,6 +1666,7 @@ void Renderer::upload(const StageData& stage)
         gl::BindBuffer(gl::ARRAY_BUFFER, g.vbo);
     }
     vertexLayout();
+#endif
     gl::BindVertexArray(0);
 
     gl::PixelStorei(gl::UNPACK_ALIGNMENT, 1);
@@ -1385,6 +1680,32 @@ void Renderer::upload(const StageData& stage)
         std::copy_n(ts.specScale, 32, s.specScale);
         std::copy_n(ts.specCtl, 32, s.specCtl);
         const bool rgba = ts.shading == Shading::DirectRgba;
+#ifdef __vita__
+        if (g.pc) {   // the pages and the untextured polygons' colours in one sheet, no smaller levels (point-sampled)
+            s.atlas[0] = float(g.pcCols * 256), s.atlas[1] = float(g.pcRows * 256);
+            std::vector<uint8_t> flat(256 * 256 * 4, 255);
+            for (int k = 0; k < 65536; ++k) {
+                const int r = k >> 11, gr = k >> 5 & 63, b = k & 31;
+                uint8_t* d = &flat[size_t(k) * 4];
+                d[0] = uint8_t(r << 3 | r >> 2), d[1] = uint8_t(gr << 2 | gr >> 4), d[2] = uint8_t(b << 3 | b >> 2);
+            }
+            auto sheet = [&](gl::GLuint& tex, const std::vector<std::vector<uint8_t>>& pages) {
+                gl::GenTextures(1, &tex);
+                gl::BindTexture(gl::TEXTURE_2D_ARRAY, tex);
+                gl::TexImage3D(gl::TEXTURE_2D_ARRAY, 0, gl::RGBA8, 256, 256, gl::GLsizei(pages.size() + 1), 0, gl::RGBA, gl::UNSIGNED_BYTE,
+                               nullptr);
+                for (size_t i = 0; i <= pages.size(); ++i)
+                    gl::TexSubImage3D(gl::TEXTURE_2D_ARRAY, 0, 0, 0, gl::GLint(i), 256, 256, 1, gl::RGBA, gl::UNSIGNED_BYTE,
+                                      i < pages.size() ? pages[i].data() : flat.data());
+                gl::TexParameteri(gl::TEXTURE_2D_ARRAY, gl::TEXTURE_MIN_FILTER, gl::NEAREST);
+                gl::TexParameteri(gl::TEXTURE_2D_ARRAY, gl::TEXTURE_MAG_FILTER, gl::NEAREST);
+            };
+            if (!ts.layersBrown.empty() && ts.layersBrown.size() == ts.layers.size()) sheet(s.layersBrown, ts.layersBrown);
+            sheet(s.layers, ts.layers);
+            g.sets.push_back(std::move(s));
+            continue;
+        }
+#endif
         if (rgba && !ts.layersBrown.empty() && ts.layersBrown.size() == ts.layers.size()) {
             gl::GenTextures(1, &s.layersBrown);
             gl::BindTexture(gl::TEXTURE_2D_ARRAY, s.layersBrown);
@@ -1424,6 +1745,27 @@ void Renderer::upload(const StageData& stage)
             table(s.luma, 128, 128, ts.luma);
             table(s.xlat, 256, 96, ts.xlat);
 #ifdef __vita__
+            s.xlatCpu = ts.xlat;
+            s.palCpu = ts.basePalette;
+            s.palCpu.resize(1024, 0);
+#endif
+#ifdef __vita__
+            if (g.arc) {
+                gl::BindTexture(gl::TEXTURE_2D_ARRAY, s.layers);
+                if (!hotd::vita::boundAsP4()) SDL_Log("vita: a texture set could not be made a palette texture");
+                std::vector<uint8_t> l1(16 * 129, 255);
+                for (int c = 0; c < 128; ++c)
+                    for (int x = 0; x < 16; ++x) {
+                        const size_t at = size_t(c) * 128 + size_t(x) * 8;
+                        l1[size_t(c) * 16 + size_t(x)] = at < ts.luma.size() ? ts.luma[at] : 0;
+                    }
+                table(s.lumaT, 16, 129, l1);
+                for (int i = 0; i < 32; ++i) {
+                    const int ctl = int(ts.specCtl[i] + 0.5f);
+                    s.par[i][0] = ts.diffuse[i], s.par[i][1] = ts.ambient[i], s.par[i][2] = ctl ? ts.specScale[i] : 0.0f;
+                    s.par[i][3] = float(((ctl >> 1) ? 2 : 1) * ((ctl >> 2) ? 2 : 1) * (((ctl + 1) >> 3) ? 2 : 1));
+                }
+            } else
             {   // texel (byte x 2 + half, curve): the luma of the byte's shade (half 0: the low one) and 255 for shade 15
                 std::vector<uint8_t> l2(512 * 128 * 4, 0);
                 for (int c = 0; c < 128; ++c)
@@ -1571,11 +1913,110 @@ void Renderer::updateXlat(const StageData& stage, int set, const std::vector<uin
 {
     auto g = stages_.find(&stage);
     if (g == stages_.end() || set < 0 || set >= int(g->second.sets.size()) || xlat.size() < 256 * 96) return;
+#ifdef __vita__
+    GpuSet& s = g->second.sets[size_t(set)];
+    s.xlatCpu = xlat;
+    s.colHave.clear();   // (every row again)
+    s.colStamp = 0;
+#else
     const GpuSet& s = g->second.sets[size_t(set)];
+#endif
     if (!s.xlat) return;
     gl::BindTexture(gl::TEXTURE_2D, s.xlat);
     gl::TexImage2D(gl::TEXTURE_2D, 0, gl::R8, 256, 96, 0, gl::RED, gl::UNSIGNED_BYTE, xlat.data());
 }
+
+#ifdef __vita__
+// ---- the colour tables (render/vita_shaders.cpp kWorldLeanFs): a palette entry's finished colour at each light ------
+// what the world's fragment program worked out for every pixel (three reads of the board's curves, the grey look, the
+// gamma), once a palette entry; the palette animation changes a few entries a frame, a new area or look all of them
+void Renderer::colourLook(const std::vector<DrawItem>& items, const RenderOptions& opt, int gamma, int black)
+{
+    TabLook now;
+    now.grey = opt.grey, now.gamma = gamma, now.black = gamma == 2 ? black : 0;
+    if (opt.grey)
+        for (int i = 0; i < 64; ++i)
+            for (int c = 0; c < 3; ++c) now.sepia[i][c] = uint8_t(opt.sepia[i][c]);
+    if (now.grey != tabLook_.grey || now.gamma != tabLook_.gamma || now.black != tabLook_.black ||
+        std::memcmp(now.sepia, tabLook_.sepia, sizeof now.sepia) != 0) {
+        tabLook_ = now;
+        tabAll_ = ++tabStamp_;
+    }
+    for (const DrawItem& it : items)
+        if ((it.palOver & 0x8000) && overRow(it.palOver) == 0) {
+            overWord_[overNext_] = it.palOver;
+            overNext_ = (overNext_ + 1) % kOverRows;
+            ++tabStamp_;
+        }
+}
+
+int Renderer::overRow(uint16_t word) const
+{
+    if (word & 0x8000)
+        for (int i = 0; i < kOverRows; ++i)
+            if (overWord_[i] == word) return 1024 + i;
+    return 0;
+}
+
+void Renderer::colourTable(const GpuSet& s) const
+{
+    constexpr int kRows = 1024 + kOverRows, kLights = 64;
+    if (s.xlatCpu.size() < 256 * 96 || s.palCpu.size() < 1024) return;
+    std::vector<uint32_t> fresh;
+    uint32_t* px = nullptr;
+    const bool all = s.colHave.size() != size_t(kRows) || s.colStamp < tabAll_;
+    if (s.colHave.size() != size_t(kRows)) s.colHave.assign(size_t(kRows), 0);
+    const bool make = s.colStamp == 0;
+    if (make) fresh.assign(size_t(kRows) * kLights, 0), px = fresh.data();
+    else px = static_cast<uint32_t*>(hotd::vita::boundTexels());
+    if (!px) return;
+    uint8_t curve[256];
+    for (int v = 0; v < 256; ++v) {
+        const float k = tabLook_.gamma == 2 ? float(tabLook_.black) : 64.0f;
+        curve[v] = tabLook_.gamma == 0 ? uint8_t(v) : uint8_t(std::max((float(v) - k) * 255.0f / (255.0f - k), 0.0f) + 0.5f);
+    }
+    for (int row = 0; row < kRows; ++row) {
+        int c;
+        if (row >= 1024) {
+            c = overWord_[row - 1024] & 0x7FFF;
+        } else if (animCpu_[row] & 0x8000) {
+            c = animCpu_[row] & 0x7FFF;
+        } else {
+            c = s.palCpu[size_t(row)] & 0x7FFF;
+            if (tabLook_.grey && (row < 8 || row >= 24)) {   // (kWorldVs's grey base)
+                const int g = (((c & 31) + ((c >> 5) & 31) + ((c >> 10) & 31)) / 3) & 30;
+                c = g | (g << 5) | (g << 10);
+            }
+        }
+        if (!all && s.colHave[size_t(row)] == c) continue;
+        s.colHave[size_t(row)] = uint16_t(c);
+        const int base[3] = {c & 31, (c >> 5) & 31, (c >> 10) & 31};
+        const uint8_t* x = s.xlatCpu.data();
+        uint32_t line[kLights];
+        for (int b = 0; b < kLights; ++b) {
+            int o[3];
+            for (int k = 0; k < 3; ++k) {
+                o[k] = x[(k * 32 + base[k]) * 256 + b];
+                if (tabLook_.grey) {   // (the grey look: the three curves' mean picks the sepia ramp's step)
+                    const int sum = x[base[k] * 256 + b] + x[(32 + base[k]) * 256 + b] + x[(64 + base[k]) * 256 + b];
+                    o[k] = tabLook_.sepia[std::min((sum / 3) >> 2, 63)][k];
+                }
+            }
+            line[b] = uint32_t(curve[o[0]]) | uint32_t(curve[o[1]]) << 8 | uint32_t(curve[o[2]]) << 16 | 0xFF000000u;
+        }
+        std::memcpy(px + size_t(row) * kLights, line, sizeof line);
+    }
+    if (make) {
+        SDL_Log("vita: a colour table: entry 583 is %04X (animated %04X), %06X at light 40", unsigned(s.colHave[583]),
+                unsigned(animCpu_[583]), unsigned(fresh[583 * kLights + 40] & 0xFFFFFF));
+        gl::PixelStorei(gl::UNPACK_ALIGNMENT, 1);
+        gl::TexImage2D(gl::TEXTURE_2D, 0, gl::RGBA8, kLights, kRows, 0, gl::RGBA, gl::UNSIGNED_BYTE, fresh.data());
+        gl::TexParameteri(gl::TEXTURE_2D, gl::TEXTURE_MIN_FILTER, gl::NEAREST);
+        gl::TexParameteri(gl::TEXTURE_2D, gl::TEXTURE_MAG_FILTER, gl::NEAREST);
+    }
+    s.colStamp = tabStamp_;
+}
+#endif
 
 void Renderer::updateModel(const StageData& stage, const Model& model)
 {
@@ -1590,21 +2031,28 @@ void Renderer::updateModel(const StageData& stage, const Model& model)
         uploadModel(stage, model);
         return;
     }
+    if (g->second.pc) return;   // (a PC stage's vertices are pcVertices': it has no generated skins)
     {
-        std::vector<Vertex> all, tmp;
+        std::vector<Vertex> tmp;
+        static std::vector<Vertex> all;      // (kept: no allocation a frame)
+        static std::vector<ArcVertex> arc;
+        all.clear(), arc.clear();
+        const bool own = g->second.arc;
         size_t k = 0;
         for (const Mesh& m : model.meshes) {
             if (m.vertices.empty()) continue;
             if (k >= r->second.size() || int(m.vertices.size()) != r->second[k].count) return;
             std::vector<Vertex> sorted;
             const Vertex* v = solidFirst(replPatched(g->second, m, tmp), m.vertices.size(), sorted, r->second[k].solid);
-            all.insert(all.end(), v, v + m.vertices.size());
+            if (own) arcVertices(v, m.vertices.size(), arc);
+            else all.insert(all.end(), v, v + m.vertices.size());
             ++k;
         }
         const int chunk = r->second[0].chunk;
-        if (all.empty() || chunk < 1 || size_t(chunk) > g->second.chunks.size()) return;
+        if ((all.empty() && arc.empty()) || chunk < 1 || size_t(chunk) > g->second.chunks.size()) return;
         gl::BindBuffer(gl::ARRAY_BUFFER, g->second.chunks[size_t(chunk) - 1].second);
-        gl::BufferData(gl::ARRAY_BUFFER, gl::GLsizeiptr(all.size() * sizeof(Vertex)), all.data(), gl::DYNAMIC_DRAW);
+        if (own) gl::BufferData(gl::ARRAY_BUFFER, gl::GLsizeiptr(arc.size() * sizeof(ArcVertex)), arc.data(), gl::DYNAMIC_DRAW);
+        else gl::BufferData(gl::ARRAY_BUFFER, gl::GLsizeiptr(all.size() * sizeof(Vertex)), all.data(), gl::DYNAMIC_DRAW);
         return;
     }
 #endif
@@ -1646,6 +2094,8 @@ void Renderer::release(const StageData& stage)
         if (s.luma) gl::DeleteTextures(1, &s.luma);
 #ifdef __vita__
         if (s.luma2) gl::DeleteTextures(1, &s.luma2);
+        if (s.lumaT) gl::DeleteTextures(1, &s.lumaT);
+        if (s.colTab) gl::DeleteTextures(1, &s.colTab);
 #endif
         if (s.xlat) gl::DeleteTextures(1, &s.xlat);
         if (s.pal) gl::DeleteTextures(1, &s.pal);
@@ -1707,10 +2157,19 @@ void Renderer::draw(const std::vector<DrawItem>& items, const Camera& cam, int w
     float vp[16];
     multiply(proj, view, vp);
     std::memcpy(lastViewProj, vp, sizeof vp);
+#ifdef __vita__
+    std::copy_n(vp, 16, arcVp_), std::copy_n(e, 3, arcEye_), std::copy_n(f, 3, arcFwd_);
+    arcScale_[0] = proj[0], arcScale_[1] = proj[5], arcNear_ = n;
+    for (ArcProgram& a : arc_) a.itemSent = size_t(-1), a.itemSet = a.setSent = nullptr;
+#endif
 
     // depthfix: Depth Buffer (and the viewer's Free Cam) with the key band (the vertex / fragment shader);
     // HOTD_KEY_BAND=x sets it (0: the plain per-pixel depth, comparisons)
+#ifdef __vita__
+    const bool sort = !arcOk_ && drawDepth() == kArcadeSort && !cam.perPixelDepth;   // (vita: its programs have no sort)
+#else
     const bool sort = drawDepth() == kArcadeSort && !cam.perPixelDepth;
+#endif
     static const char* bandEnv = std::getenv("HOTD_KEY_BAND");
     const float band = sort ? 0.0f : bandEnv ? std::max(0.0f, float(std::atof(bandEnv))) : cam.perPixelDepth ? kKeyBandFreeCam : kKeyBand;
     const bool bandFrag = band > 0.0f && programBand_ != 0;
@@ -1732,6 +2191,9 @@ void Renderer::draw(const std::vector<DrawItem>& items, const Camera& cam, int w
         const int black = blackLevel();
         gl::Uniform1i(uM2Gamma_, opt.gamma ? (black == kBlackDefault ? 1 : 2) : 0);
         gl::Uniform1f(uM2Black_, float(black));
+#ifdef __vita__
+        colourLook(items, opt, opt.gamma ? (black == kBlackDefault ? 1 : 2) : 0, int(black));
+#endif
     }
     gl::Uniform1i(uCull_, opt.cull ? 1 : 0);
     gl::Uniform1i(uMip_, opt.mipmap ? 1 : 0);
@@ -1775,7 +2237,7 @@ void Renderer::draw(const std::vector<DrawItem>& items, const Camera& cam, int w
         int n = -1;   // -1: not sent yet in this draw
     };
     enum { kOffset, kRot, kBias, kFloorY, kFloorPull, kPush, kFade, kRamp, kBodyHue, kFlat, kUV, kShading, kM2Known, kM2Light, kGrey, kHasRepl,
-           kClampUV, kSortItem, kHybrid, kKeyless, kSideOnly, kPalOver, kPcTint, kSlots };
+           kClampUV, kSortItem, kHybrid, kKeyless, kSideOnly, kPalOver, kPcTint, kOverRow, kSlots };
     Cache cache[kSlots];
     auto changed = [&](int slot, const float* v, int n) {
         Cache& c = cache[slot];
@@ -1796,8 +2258,8 @@ void Renderer::draw(const std::vector<DrawItem>& items, const Camera& cam, int w
     set1i(kGrey, uGrey_, opt.grey ? 1 : 0);
     set1i(kHasRepl, uHasRepl_, 0);
     stateCalls -= 2;
-    gl::GLuint unitTex[10] = {0, 0, 0, palAnim_, 0, 0, 0, 0, 0, 0};
-    bool unitKnown[10] = {false, false, false, true, false, false, false, false, false, false};
+    gl::GLuint unitTex[11] = {0, 0, 0, palAnim_, 0, 0, 0, 0, 0, 0, 0};
+    bool unitKnown[11] = {false, false, false, true, false, false, false, false, false, false, false};
     // Draw Depth (renderer.h): Arcade Sort, the polygons' sort keys on unit 8
     static const bool sortExact = std::getenv("HOTD_SORT_EXACT") != nullptr;   // debugging: the keys not rounded
     gl::Uniform1i(uSort_, sort ? (sortExact ? 2 : 1) : 0);
@@ -1849,10 +2311,11 @@ void Renderer::draw(const std::vector<DrawItem>& items, const Camera& cam, int w
         unitTex[unit] = tex;
         unitKnown[unit] = true;
     };
-    static gl::GLint uRamp = -2, uStops = -2, uBodyHue = -2, uPalOver = -2, uPcTint = -2;
+    static gl::GLint uRamp = -2, uStops = -2, uBodyHue = -2, uPalOver = -2, uPcTint = -2, uOverRow = -2;
     if (uRamp == -2) {
         uPalOver = gl::GetUniformLocation(program_, "uPalOver");   // (v1.3.1: the afterimages' own colours)
         uPcTint = gl::GetUniformLocation(program_, "uPcTint");
+        uOverRow = gl::GetUniformLocation(program_, "uOverRow");   // (vita: render/vita_shaders.cpp)
         uRamp = gl::GetUniformLocation(program_, "uRamp");
         uStops = gl::GetUniformLocation(program_, "uRampStops");
         uBodyHue = gl::GetUniformLocation(program_, "uBodyHue");   // (cosmods: Rainbow Blood's creature colour)
@@ -1875,7 +2338,11 @@ void Renderer::draw(const std::vector<DrawItem>& items, const Camera& cam, int w
     // pass leaves it. Then the colours with EQUAL and no depth writes: only the fragments at the final depth are shaded,
     // the last drawn of them wins, as with LEQUAL (alpha 1 in this pass: the later one covers). The early depth test
     // drops the rest before the shader. Not with gl_FragDepth (HOTD_SORT_FRAGDEPTH: no early test) or the debug views
-    const bool prepass = depthPrepass() && !(sort && sortFragDepth_) && !bandFrag && !debugIds && debugTie == 0;
+    const bool prepass =
+#ifdef __vita__
+        !arcOk_ &&   // (the GPU does the same by itself, tile by tile)
+#endif
+        depthPrepass() && !(sort && sortFragDepth_) && !bandFrag && !debugIds && debugTie == 0;
     // visfix (user 2026-10-29: the ending's "Goodbye Curien" with walls across the widescreen sides): the neighbouring
     // zones' pieces (sideOnly) only fill what nothing else covers. Drawn in the same passes they stood in front of the
     // zone's own room where a zone swaps a space's dressing (the ending room after the Magician: the fight's panels a
@@ -1884,8 +2351,27 @@ void Renderer::draw(const std::vector<DrawItem>& items, const Camera& cam, int w
     bool hasSide = false;
     for (const DrawItem& it : items)
         hasSide = hasSide || it.sideOnly;
+#ifdef __vita__
+    // vita: a part of the depth range each instead of the two clears below (what is drawn first and only shows where
+    // nothing else is lies behind it): a clear in the middle of the picture keeps the GPU from dropping what the scene
+    // covers, so the whole sky was shaded behind the walls
+    const bool split = !sort;
+    float rangeNow = -1.0f;
+    auto depthPart = [&](float from, float to) {
+        if (!split || rangeNow == from) return;
+        gl::DepthRange(from, to);
+        rangeNow = from;
+    };
+    const ArcProgram* arcOn = nullptr;       // the arcade program in use (null: program_)
+    const bool arcDraw = arcOk_ && !sort && !prepass;
+    float arcI[20][4];
+    size_t arcAt = size_t(-1);
+    const GpuSet* arcSet = nullptr;
+#else
+    constexpr bool split = false;
+#endif
     for (int phase = hasSide ? 0 : 1; phase < 2; ++phase) {
-    if (phase == 1 && hasSide) {
+    if (phase == 1 && hasSide && !split) {
         gl::DepthMask(gl::TRUE_);
         gl::Clear(gl::DEPTH_BUFFER_BIT);
     }
@@ -1894,7 +2380,13 @@ void Renderer::draw(const std::vector<DrawItem>& items, const Camera& cam, int w
     const bool shadeAfterPre = prepass && step == 2;   // the opaque pass's colours after the depth-only one
     // the sky models hide each other by depth (Chapter 1: the mountain band 0x608 lies inside the cloud cylinder 0xA29;
     // drawn in list order without depth the clouds covered the mountains), then the depth is cleared for the scene
-    if (pass == 1 && !shadeAfterPre) gl::Clear(gl::DEPTH_BUFFER_BIT);
+    if (pass == 1 && !shadeAfterPre && !split) gl::Clear(gl::DEPTH_BUFFER_BIT);
+#ifdef __vita__
+    depthPart(phase == 0 ? 0.9f : pass == 0 ? 0.8f : 0.0f, phase == 0 ? 1.0f : pass == 0 ? 0.9f : 0.8f);
+#endif
+#ifdef __vita__
+    if (arcOn) gl::UseProgram(program_), arcOn = nullptr;   // (the uniforms set from here on are its)
+#endif
     if (prepass && step == 1) {
         gl::ColorMask(gl::FALSE_, gl::FALSE_, gl::FALSE_, gl::FALSE_);
         gl::Uniform1i(uPrepass_, 1);
@@ -1934,11 +2426,53 @@ void Renderer::draw(const std::vector<DrawItem>& items, const Camera& cam, int w
         const std::vector<Range>& itemRanges = *resolved_[ii].ranges;
 #ifdef __vita__
         if (pass == 1) {   // (nothing of it in this sweep: its uniforms not sent)
-            const bool arcade = it.stage->source == Source::Arcade;
+            const bool arcade = it.stage->source == Source::Arcade || (arcDraw && g.pc);
             bool some = false;
-            for (const Range& rg : itemRanges) some = some || (sweep == 0 ? arcade && rg.solid > 0 : !arcade || rg.solid < rg.count);
+            for (const Range& rg : itemRanges) some = some || (sweep == 0 ? arcade && rg.solid > 0 : !arcade || rg.solid < rg.count);   // (arcade: its own programs)
             if (!some) continue;
         }
+        if (arcDraw && g.arc) {
+            for (const Range& rg : itemRanges) {
+                if (rg.variant >= 0 && rg.variant != it.variant) continue;
+                if (pass > 0 && rg.blend != (pass == 3)) continue;
+                const int set = rg.set >= 0 ? rg.set : it.variant >= 0 ? it.variant : std::max(it.model->preferredVariant, 0);
+                if (set < 0 || set >= int(g.sets.size())) continue;
+                const GpuSet& s = g.sets[size_t(set)];
+                const gl::GLuint vao = rg.chunk > 0 && size_t(rg.chunk) <= g.chunks.size() ? g.chunks[size_t(rg.chunk) - 1].first : g.vao;
+                if (vao != boundVao) {
+                    gl::BindVertexArray(vao);
+                    boundVao = vao;
+                    ++stateCalls;
+                }
+                bindTex(0, gl::TEXTURE_2D_ARRAY, g.pc && opt.grey && s.layersBrown ? s.layersBrown : s.layers);
+                if (!g.pc) {
+                    bindTex(9, gl::TEXTURE_2D, s.lumaT);
+                    if (!s.colTab) gl::GenTextures(1, &s.colTab);
+                    if (s.colStamp != tabStamp_) unitKnown[10] = false;   // (bound, and on the active unit)
+                    bindTex(10, gl::TEXTURE_2D, s.colTab);
+                    if (s.colStamp != tabStamp_) colourTable(s);
+                }
+                boundSet = -1;
+                setBlend(g.pc && it.fade < 1.0f);   // (the arcade's fade is a darker colour, the PC's its alpha)
+                if (arcAt != ii || arcSet != &s) arcItem(it, s, opt, arcI), arcAt = ii, arcSet = &s;
+                for (int cutPart = 0; cutPart < 2; ++cutPart) {
+                    if (pass == 1 && sweep != cutPart) continue;
+                    const int first = cutPart ? rg.first + rg.solid : rg.first, count = cutPart ? rg.count - rg.solid : rg.solid;
+                    if (count <= 0) continue;
+                    ArcProgram& a = arc_[cutPart + (g.pc ? 2 : 0)];
+                    if (arcOn != &a) gl::UseProgram(a.program), arcOn = &a, ++stateCalls;
+                    if (a.itemSent != ii || a.itemSet != &s) hotd::vita::uniform4v(a.item, 20, &arcI[0][0]), a.itemSent = ii, a.itemSet = &s, ++stateCalls;
+                    if (a.setSent != &s) hotd::vita::uniform4v(a.light, 32, &s.par[0][0]), a.setSent = &s, ++stateCalls;
+                    if (a.fadeSent != it.fade) gl::Uniform1f(a.fade, it.fade), a.fadeSent = it.fade, ++stateCalls;
+                    hotd::vita::worldDraw(cutPart ? hotd::vita::kWorldArcadeCut : hotd::vita::kWorldArcadeOpaque);
+                    gl::DrawArrays(gl::TRIANGLES, first, count);
+                    ++drawCalls;
+                }
+            }
+            hotd::vita::worldDraw(hotd::vita::kWorldOther);
+            continue;
+        }
+        if (arcOn) gl::UseProgram(program_), arcOn = nullptr, ++stateCalls;
 #endif
         // (the item's uniforms only when one of its ranges is drawn in this pass, as before: they were sent and then
         // nothing drawn, which left the same state for the next item)
@@ -1964,6 +2498,9 @@ void Renderer::draw(const std::vector<DrawItem>& items, const Camera& cam, int w
         set1i(kRamp, uRamp, it.ramp >= 0 && it.ramp < 2 ? it.ramp : -1);
         set1f(kBodyHue, uBodyHue, it.bloodHue);   // cosmods
         set1i(kPalOver, uPalOver, int(it.palOver));   // (v1.3.1)
+#ifdef __vita__
+        set1f(kOverRow, uOverRow, float(overRow(it.palOver)));
+#endif
         set1i(kPcTint, uPcTint, int(it.pcTint));
         if (it.ramp >= 0 && it.ramp < 2 && rampStopsSent != it.ramp) {
             gl::Uniform3fv(uStops, 5, &rampStops[it.ramp][0][0]);
@@ -2047,6 +2584,10 @@ void Renderer::draw(const std::vector<DrawItem>& items, const Camera& cam, int w
                     bindTex(4, gl::TEXTURE_2D, s.pal);
 #ifdef __vita__
                     bindTex(9, gl::TEXTURE_2D, s.luma2);
+                    if (!s.colTab) gl::GenTextures(1, &s.colTab);
+                    if (s.colStamp != tabStamp_) unitKnown[10] = false;   // (bound, and on the active unit)
+                    bindTex(10, gl::TEXTURE_2D, s.colTab);
+                    if (s.colStamp != tabStamp_) colourTable(s);
 #endif
                 } else if (!unitKnown[1]) {   // compat: never an empty unit under a live sampler (makeSpareTextures)
                     bindTex(1, gl::TEXTURE_2D, spareFloat_);
@@ -2099,6 +2640,10 @@ void Renderer::draw(const std::vector<DrawItem>& items, const Camera& cam, int w
     if (activeUnit != 0)
         gl::ActiveTexture(gl::TEXTURE0);
     if (keyedRange) gl::DepthRange(0.0, 1.0);
+#ifdef __vita__
+    if (split) gl::DepthRange(0.0, 1.0);
+    if (arcOn) gl::UseProgram(program_), arcOn = nullptr;
+#endif
     gl::DepthMask(gl::TRUE_);
     gl::Disable(gl::BLEND);
     gl::BindVertexArray(0);

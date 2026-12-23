@@ -8,7 +8,7 @@
 #ifdef HOTD_HAVE_ARCADE_SOUND
 #include "audio/sound_board.h"
 #else
-namespace hotd::audio { class SoundBoard {}; }   // never made: complete for Audio's unique_ptr (a build without it)
+#include "audio/baked_board.h"
 #endif
 
 #include <SDL3/SDL.h>
@@ -146,6 +146,7 @@ struct Audio::Music {
     uint64_t pcmFrames = 0, pcmPos = 0;
     int channels = 2, rate = kRate;
     bool loop = true;
+    uint64_t loopStart = 0;           // the frame a loop goes back to
     uint64_t played = 0, total = 0;   // frames since the start (or the last loop) / in the file (0: not known)
     int loops = 0;
     std::vector<float> buf;    // decoded frames (stereo), at the track's rate
@@ -209,9 +210,9 @@ struct Audio::Music {
             float tmp[4096];
             int n = decode(tmp);
             if (n == 0 && loop) {
-                rewind();
+                if (loopStart) seek(loopStart);
+                else rewind(), played = 0;
                 n = decode(tmp);
-                played = 0;
                 ++loops;
             }
             if (n == 0)
@@ -247,51 +248,106 @@ Audio::~Audio() { shutdown(); }
 
 bool Audio::startBoard(const std::vector<uint8_t>& program, const std::vector<uint8_t>& samples, std::string& err)
 {
-#ifdef HOTD_HAVE_ARCADE_SOUND
     std::lock_guard<std::recursive_mutex> g(lock_);
+    boardOn_ = false;
     if (!board_)
-        board_ = std::make_unique<audio::SoundBoard>();
-    if (!board_->load(program, samples, err)) {
-        boardOn_ = false;
+        board_ = std::make_unique<audio::Board>();
+#ifdef HOTD_HAVE_ARCADE_SOUND
+    if (!board_->load(program, samples, err))
         return false;
-    }
-    boardOn_ = true;
-    boardHeld_ = false;
-    return true;
 #else
-    (void)program;
-    (void)samples;
-    err = "the arcade sound board is not built in (CMake HOTD_ARCADE_SOUND)";
-    return false;
+    (void)program, (void)samples;
+    const char* dir = std::getenv("HOTD_ARCADE_SND");
+#ifdef __vita__
+    bakedDir_ = dir ? dir : "ux0:data/hotd-rewrithe/arcade_snd";
+#else
+    bakedDir_ = dir ? dir : "arcade_snd";
 #endif
+    if (!board_->load(bakedDir_, err))
+        return false;
+#endif
+    boardOn_ = true;
+    resetBoard();   // (nothing left from before)
+    return true;
 }
 
 void Audio::resetBoard()
 {
-#ifdef HOTD_HAVE_ARCADE_SOUND
     std::lock_guard<std::recursive_mutex> g(lock_);
+    stopBoardSong();
     if (boardOn_ && board_)
         board_->reset();   // the 68000 and the SCSP start over: no voice plays
     boardHeld_ = false;
+}
+
+void Audio::stopBoardSong()
+{
+    ++boardSongGen_;   // (one still being read is not started)
+    boardSong_.reset();
+}
+
+// a code to the recorded board: its effects itself, the songs here
+void Audio::bakedCommand(uint32_t code)
+{
+#ifndef HOTD_HAVE_ARCADE_SOUND
+    if (audio::BakedBoard::stopsSong(code))
+        stopBoardSong();
+    board_->command(code);
+    const audio::BakedBoard::Song* song = board_->song(code);
+    if (!song)
+        return;
+    char name[32];
+    std::snprintf(name, sizeof name, "/%06X.ogg", unsigned(code));
+    std::lock_guard<std::mutex> w(boardSongLock_);
+    boardSongWant_ = {bakedDir_ + name, song->loopStart, song->gain, boardSongGen_, true};
+    if (boardSongWorking_)
+        return;
+    if (boardSongThread_.joinable())
+        boardSongThread_.join();   // (ended already)
+    boardSongWorking_ = true;
+    boardSongThread_ = std::thread([this] {
+#ifdef __vita__
+        sceKernelChangeThreadCpuAffinityMask(sceKernelGetThreadId(), SCE_KERNEL_CPU_MASK_USER_2);
+#endif
+        for (;;) {
+            BoardSongWant want;
+            {
+                std::lock_guard<std::mutex> l(boardSongLock_);
+                if (!boardSongWant_.set) {
+                    boardSongWorking_ = false;
+                    return;
+                }
+                want = boardSongWant_;
+                boardSongWant_.set = false;
+            }
+            std::unique_ptr<Music> m = openMusic(want.path, want.loopStart >= 0);
+            std::lock_guard<std::recursive_mutex> g(lock_);
+            if (!m || want.gen != boardSongGen_)
+                continue;
+#ifdef HOTD_HAVE_MUSIC
+            m->loopStart = uint64_t(std::max<int64_t>(0, want.loopStart));
+#endif
+            boardSong_ = std::move(m);
+            boardSongGain_ = want.gain;
+        }
+    });
+#else
+    (void)code;
 #endif
 }
 
 uint64_t Audio::boardSamples() const
 {
-#ifdef HOTD_HAVE_ARCADE_SOUND
     std::lock_guard<std::recursive_mutex> g(lock_);
     return boardOn_ && board_ ? board_->samplesRun() : 0;
-#else
-    return 0;
-#endif
 }
 
 void Audio::boardSkip(int frames)
 {
-#ifdef HOTD_HAVE_ARCADE_SOUND
     std::lock_guard<std::recursive_mutex> g(lock_);
     if (!boardOn_ || !board_ || frames <= 0)
         return;
+#ifdef HOTD_HAVE_ARCADE_SOUND
     std::vector<float> scratch(size_t(std::min(frames, 4410)) * 2);
     while (frames > 0) {
         const int n = std::min(frames, 4410);
@@ -299,14 +355,25 @@ void Audio::boardSkip(int frames)
         board_->render(scratch.data(), n, 0.0f);
         frames -= n;
     }
-#else
-    (void)frames;
+#else   // (the recordings: the song alone, the only thing the Jukebox winds)
+#ifdef HOTD_HAVE_MUSIC
+    if (boardSong_ && boardSong_->total) {
+        const uint64_t loop0 = boardSong_->loopStart, all = boardSong_->total;
+        uint64_t to = boardSong_->played + uint64_t(frames);
+        if (to >= all) to = boardSong_->loop && all > loop0 ? loop0 + (to - loop0) % (all - loop0) : all - 1;
+        boardSong_->seek(to);
+    }
+#endif
+    std::vector<float> none(882);
+    for (; frames > 0; frames -= 441)
+        board_->render(none.data(), std::min(frames, 441), 0.0f);
 #endif
 }
 
 void Audio::stopBoard()
 {
     std::lock_guard<std::recursive_mutex> g(lock_);
+    resetBoard();   // (its sounds and song end with it: turned on again, nothing old goes on)
     boardOn_ = false;
 }
 
@@ -322,14 +389,23 @@ bool Audio::musicAvailable() const
 bool Audio::init(const std::string& pcRoot, bool device, std::string& err)
 {
     root_ = pcRoot;
+#ifdef __vita__
+    const std::string from = pcRoot + "|" + voiceDir_;
+    const bool have = loaded_ == from && !samples_.empty() && !cues_.empty();
+    if (!have) tracksIndexed_ = false, loaded_.clear();
+#else
+    constexpr bool have = false;
     tracksIndexed_ = false;
+#endif
     for (const auto& [code, cue] : kCueMap)
         cueMap_[code] = cue;
-    if (!loadCueTable(findPath(pcRoot, "THOTD.EXE"), err) || !loadBank(findPath(pcRoot, "SOUND/GAMESNDS.RBH"), err))
+    if (!have && !loadCueTable(findPath(pcRoot, "THOTD.EXE"), err))
+        return false;
+    if (!have && !loadBank(findPath(pcRoot, "SOUND/GAMESNDS.RBH"), err))
         return false;
     // spanish: GAMESNDS.RBH's dubbed sample from the Spanish copy (its sample table is the US one: the same place);
     // its other change, the reload voice (sample 36) made silent, is not taken (the reload voice stays)
-    if (!voiceDir_.empty() && voiceDir_ != pcRoot) {
+    if (!have && !voiceDir_.empty() && voiceDir_ != pcRoot) {
         std::vector<uint8_t> d;
         const auto bodies = readFile(findPath(voiceDir_, "SOUND/GAMESNDS.RBH", false), d) ? rbhBodies(d) : decltype(rbhBodies(d)){};
         if (bodies.size() >= 2 && bodies[0].second == samples_.size() * sizeof(SampleInfo)) {
@@ -345,6 +421,9 @@ bool Audio::init(const std::string& pcRoot, bool device, std::string& err)
             note("spanish voices: cannot read " + voiceDir_ + "'s SOUND/GAMESNDS.RBH");
         }
     }
+#ifdef __vita__
+    loaded_ = from;
+#endif
     if (!device)
         return true;
     if (!SDL_InitSubSystem(SDL_INIT_AUDIO)) {
@@ -430,6 +509,13 @@ void Audio::shutdown()
         musicThread_.join();
     musicPending_ = false;
     music_.reset();
+    ++boardSongGen_;
+    if (boardSongThread_.joinable())
+        boardSongThread_.join();
+    boardSong_.reset();
+    for (Voice& v : voices_)   // (started again: nothing of before goes on, nothing stays held by a pause)
+        v = Voice{};
+    allHeld_ = musicHeld_ = boardHeld_ = false;
 }
 
 // the cue table in THOTD.EXE's data (the file offset from the PE section headers)
@@ -846,7 +932,6 @@ void Audio::cue(uint32_t arcadeCode)
             std::printf("[sound %llu] 0x%06X -> left out (Reload Voice: Off)\n", (unsigned long long)frameNo, arcadeCode);
         return;
     }
-#ifdef HOTD_HAVE_ARCADE_SOUND
     if (boardOn_) {   // the arcade board plays every code itself (0xBExxxx too)
         // spanish: Voice = Spanish: a dubbed line plays the Spanish copy's sample instead of the board's English one
         if (!voiceDir_.empty() && it != cueMap_.end() && isVoiceCue(it->second)) {
@@ -856,10 +941,14 @@ void Audio::cue(uint32_t arcadeCode)
             pcCue(it->second);
             return;
         }
+#ifdef HOTD_HAVE_ARCADE_SOUND
         board_->command(arcadeCode);
+#else
+        std::lock_guard<std::recursive_mutex> g(lock_);
+        bakedCommand(arcadeCode);
+#endif
         return;
     }
-#endif
     // THOTD's own calls where the arcade sends these (PC harness, sound_cue 0x412000 on Chapter 1, 2026-10-19):
     // 0xBE5000 (the board's setting, after 0xA00002) = cue 7, every sample off (0x43E6E4: cues 2 + 7 in title_start,
     // mode9_story_start, ranking_start, game_over_start; kind17_researcher_frame: 7); the clear music 0xA01005 comes
@@ -1517,7 +1606,6 @@ void Audio::mix(float* out, int frames)
         if (a > 0.7f)
             out[i] = std::copysign(0.7f + 0.3f * std::tanh((a - 0.7f) / 0.3f), out[i]);
     }
-#ifdef HOTD_HAVE_ARCADE_SOUND
     // the board after the limiter: its output is MAME's SCSP mix with one linear gain, nothing else (TODO "Arcade =
     // MAME" step 4). x5.5 (user 2026-10-18: as loud as the PC sound): the SCSP's own mix peaked at ~0.14 of full
     // scale; with the gain the Chapter 1 / 2 runs peak below 1.0 (docs/teaser_status/audio_fixes.md)
@@ -1530,6 +1618,17 @@ void Audio::mix(float* out, int frames)
         const uint64_t boardT0 = vitaperf::nowUs();
 #endif
         board_->render(boardBuf_.data(), frames, 1.0f);
+#ifdef HOTD_HAVE_MUSIC
+        if (boardSong_)
+            for (int i = 0; i < frames; ++i) {   // (the recorded board's song: 44.1 kHz, frame by frame)
+                if (!boardSong_->next()) {
+                    boardSong_.reset();
+                    break;
+                }
+                boardBuf_[size_t(i) * 2] += boardSong_->cur[0] * boardSongGain_;
+                boardBuf_[size_t(i) * 2 + 1] += boardSong_->cur[1] * boardSongGain_;
+            }
+#endif
 #ifdef __vita__
         sndBoardUs_ = vitaperf::nowUs() - boardT0;
 #endif
@@ -1541,7 +1640,6 @@ void Audio::mix(float* out, int frames)
         }
         boardPeak_ = peak;
     }
-#endif
     // totd7 (user 2026-11-05: "the typing sounds are still not loud enough"): the direct voices on top, after the
     // limiter (totd5's went into it with the music and were squeezed whenever the track was loud); where they sound,
     // a soft knee above 0.9 keeps the sum from clipping (elsewhere the mix is untouched)

@@ -37,8 +37,11 @@ std::vector<uint8_t> readFile(const std::string& path)
 
 bool Host::load(const std::string& regionsDir, const std::string& snapshot, const std::string& namesTsv, std::string& err)
 {
-    const std::vector<uint8_t> rom = readFile(regionsDir + "/maincpu.bin");
 #ifdef __vita__
+    SharedBytes romShared;   // (the loaders' copy, when one is held)
+    std::string romErr;
+    if (!readShared(regionsDir + "/maincpu.bin", romShared, romErr)) romShared = std::make_shared<std::vector<uint8_t>>();
+    const std::vector<uint8_t>& rom = *romShared;
     // vita: main_data (32 MB) mapped onto the loaders' shared copy (assets::readShared), its upper half at 0x6000000
     // too, instead of a read and two copies (out of memory on a console when the attract started)
     SharedBytes shared;
@@ -47,9 +50,25 @@ bool Host::load(const std::string& regionsDir, const std::string& snapshot, cons
     const std::vector<uint8_t> none;
     const std::vector<uint8_t>& data = shared ? *shared : none;
 #else
+    const std::vector<uint8_t> rom = readFile(regionsDir + "/maincpu.bin");
     const std::vector<uint8_t> data = readFile(regionsDir + "/main_data.bin");
 #endif
+#ifdef __vita__
+    // (8 MB, read once and straight into its place: a copy beside it was the one allocation too many when a game started
+    // over a view kept from the last)
+    if (copro_.empty())
+        if (std::FILE* f = std::fopen((regionsDir + "/copro_data.bin").c_str(), "rb")) {
+            std::fseek(f, 0, SEEK_END);
+            const long n = std::ftell(f);
+            std::fseek(f, 0, SEEK_SET);
+            copro_.resize(n > 0 ? size_t(n) / 4 : 0);
+            copro_.resize(std::fread(copro_.data(), 4, copro_.size(), f));
+            std::fclose(f);
+        }
+    const auto& copro = copro_;
+#else
     const std::vector<uint8_t> copro = readFile(regionsDir + "/copro_data.bin");
+#endif
     // no snapshot: the work RAM is built from the ROM (game/boot.h); a snapshot is the developer option --snapshot
     const std::vector<uint8_t> ram = snapshot.empty() ? std::vector<uint8_t>(Mem::kRamSize, 0) : readFile(snapshot);
     if (rom.empty() || data.empty() || copro.empty()) {
@@ -73,8 +92,10 @@ bool Host::load(const std::string& regionsDir, const std::string& snapshot, cons
         mem_->load(0x6000000, std::vector<uint8_t>(data.begin() + 0x1000000, data.end()));
 #endif
     mem_->load(Mem::kRam, ram);
+#ifndef __vita__
     copro_.resize(copro.size() / 4);
     std::memcpy(copro_.data(), copro.data(), copro_.size() * 4);
+#endif
     tgp_ = std::make_unique<Tgp>(copro_.data(), copro_.size());
     runtime_ = std::make_unique<Runtime>(*mem_, *tgp_);
     // stack locals the port passes by address (Game::local_alloc): a scratch region of their own outside the original

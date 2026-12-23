@@ -88,7 +88,7 @@ public:
     bool virtualOnly = false;
     // weapons (game/weapons.h; Survival in play, main sets it each frame): a pad's shoulder buttons L1 / R1 and the
     // d-pad's left / right are the previous / next weapon (their bound actions not done meanwhile: the triggers L2 / R2
-    // reload / fire by default); weaponStep: the steps asked since main last read them, by player
+    // reload / fire by default; vita: the d-pad only, L / R reload); weaponStep: the steps asked since main last read them, by player
     bool weaponShoulders = false;
     int weaponStep[kInputPlayers] = {};
     void configure(const LaunchConfig& c);

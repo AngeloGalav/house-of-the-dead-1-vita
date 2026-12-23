@@ -121,6 +121,9 @@ extern "C" int __wrap_main(int argc, char* argv[])
             boot("memory: heap %u MB; free after it: %u MB RAM, %u MB VRAM, %u MB phycont", unsigned(_newlib_heap_size_user >> 20),
                  unsigned(fm.size_user >> 20), unsigned(fm.size_cdram >> 20), unsigned(fm.size_phycont >> 20));
     }
+    // the rear touchpad off: SDL gives its touches as the mouse too, so a finger on the console's back aimed and shot
+    // (user, round 5: "not use the touchpad for anything"). The screen's own touch stays the gun
+    SDL_SetHint(SDL_HINT_VITA_ENABLE_BACK_TOUCH, "0");
     SDL_setenv_unsafe("HOTD_PREF_DIR", (std::string(kData) + "/settings/").c_str(), 1);
     // no next chapter's world loaded ahead on a worker (main.cpp ViewPrefetch): in the menu it held Chapter 1's world
     // next to the menu's (out of memory on a console)
@@ -223,6 +226,22 @@ extern "C" int __wrap_pthread_create(pthread_t* t, const pthread_attr_t* attr, v
     return r;
 }
 
+namespace hotd::vita { bool (*giveBackMemory)() = nullptr; }
+
+// std::thread::hardware_concurrency(): 0 in the VitaSDK, so every worker pool of the game (the decal layers of a stage's
+// models, the menu's drawing, the PC sprites) worked on one core. The three a game has
+extern "C" unsigned __wrap__ZNSt6thread20hardware_concurrencyEv() { return 3; }
+
+// newlib fills even a large fread through the file's buffer, 1 KB at a time: a call to the system for each, ~3 MB/s from
+// the card, and THOTD.EXE alone (8.8 MB) is read several times on the way into a game. 64 KB a call instead
+extern "C" FILE* __real_fopen(const char* path, const char* mode);
+extern "C" FILE* __wrap_fopen(const char* path, const char* mode)
+{
+    FILE* f = __real_fopen(path, mode);
+    if (f && mode && mode[0] == 'r') setvbuf(f, nullptr, _IOFBF, 64 * 1024);
+    return f;
+}
+
 // ---- memory: an allocation that fails says how much it asked for and how much was in use (vita_boot.txt) ---------
 
 namespace {
@@ -258,27 +277,47 @@ void bigLog(const char* what, size_t n, void* caller, void* p)
         boot("%s %u KB from %p (in use %u MB)%s", what, unsigned(n >> 10), caller, unsigned(mallinfo().uordblks >> 20),
              p ? "" : " FAILED");
 }
+// an allocation that failed is tried again after the game gave back what it only holds for speed (the ROM regions,
+// assets/arcade_loader.cpp); a reader that was under way lets go of its memory within some milliseconds
+} // extern "C"
+template <class F> void* orGiveBack(size_t n, F&& again)
+{
+    if (n == 0 || !hotd::vita::giveBackMemory) return nullptr;
+    void* p = nullptr;
+    for (int i = 0; i < 10 && !p; ++i) {
+        const bool gave = hotd::vita::giveBackMemory();
+        p = again();
+        if (!p && !gave) sceKernelDelayThread(10000);
+    }
+    boot("the heap was short of %u KB in one piece: the ROM regions given back, %s", unsigned(n >> 10), p ? "found" : "NOT found");
+    return p;
+}
+extern "C" {
 void* __wrap_realloc(void* q, size_t n)
 {
     void* p = __real_realloc(q, n);
+    if (!p) p = orGiveBack(n, [&] { return __real_realloc(q, n); });
     bigLog("realloc", n, __builtin_return_address(0), p);
     return p;
 }
 void* __wrap_calloc(size_t a, size_t b)
 {
     void* p = __real_calloc(a, b);
+    if (!p) p = orGiveBack(a * b, [&] { return __real_calloc(a, b); });
     bigLog("calloc", a * b, __builtin_return_address(0), p);
     return p;
 }
 void* __wrap_memalign(size_t a, size_t n)
 {
     void* p = __real_memalign(a, n);
+    if (!p) p = orGiveBack(n, [&] { return __real_memalign(a, n); });
     bigLog("memalign", n, __builtin_return_address(0), p);
     return p;
 }
 void* __wrap_malloc(size_t n)
 {
     void* p = __real_malloc(n);
+    if (!p) p = orGiveBack(n, [&] { return __real_malloc(n); });
     if ((gBigLog == 1 && n >= (128u << 10)) || n >= (4u << 20))
         boot("malloc %u KB from %p (in use %u MB)%s", unsigned(n >> 10), __builtin_return_address(0),
              unsigned(mallinfo().uordblks >> 20), p ? "" : " FAILED");
@@ -294,6 +333,22 @@ void operator delete(void* p) noexcept { std::free(p); }
 void operator delete[](void* p) noexcept { std::free(p); }
 void operator delete(void* p, size_t) noexcept { std::free(p); }
 void operator delete[](void* p, size_t) noexcept { std::free(p); }
+
+// ---- the environment ---------------------------------------------------------------------------------------------
+// the game asks for its debugging switches (HOTD_*) hundreds of times a frame, some per model; newlib's getenv takes a
+// lock each time. The variables are only set by the menus' and the start-up's code on the game's thread, never while a
+// worker reads them (as before: a pointer newlib gave out was not guarded either)
+extern "C" char** environ;
+extern "C" char* __wrap_getenv(const char* name)
+{
+    if (!name || !environ) return nullptr;
+    for (char** e = environ; *e; ++e) {
+        const char *a = *e, *b = name;
+        while (*b && *a == *b) ++a, ++b;
+        if (!*b && *a == '=') return *e + (a - *e) + 1;
+    }
+    return nullptr;
+}
 
 // ---- the window: the screen, 960 x 544, without SDL's OpenGL (render/gl_vita.cpp has vitaGL's) -------------------
 

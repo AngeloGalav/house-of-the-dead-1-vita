@@ -121,6 +121,7 @@
 #include "util/steam_shortcut.h"
 #include "util/utf8.h"
 #include "util/win_shell.h"
+#include "util/vita_perf.h"   // (nothing elsewhere)
 #include <cstring>
 #include "util/window_icon.h"
 #include "hotd_version.h"   // generated (CMakeLists.txt)
@@ -128,6 +129,11 @@
 #include "util/game_exe.h"
 #ifdef HOTD_HAVE_ARCADE_SOUND
 #include "audio/sound_board.h"
+#endif
+#ifdef __vita__
+#include "render/vita_shaders.h"
+#include <psp2/kernel/processmgr.h>
+#include <psp2/kernel/threadmgr.h>
 #endif
 #if defined(__ANDROID__)
 #include "util/android_app.h"   // quest (docs/quest.md)
@@ -1113,6 +1119,13 @@ static std::function<void(int)> gChapterChanged;
 // perf (2026-10-21): the next chapter's view prepared ahead on a worker (GameView::prepare: the files, the models, the
 // decal layers) from the chapter clear on; the chapter change then only finishes it (the GL part: ~40 ms instead of
 // 0.4-1.5 s in one frame). take() gives it only for the same chapter and settings (else the change loads as before)
+// vita: a worker that loads while the main thread draws goes to another core than the main thread's
+static void offMainCore()
+{
+#ifdef __vita__
+    sceKernelChangeThreadCpuAffinityMask(sceKernelGetThreadId(), SCE_KERNEL_CPU_MASK_USER_1);
+#endif
+}
 struct ViewPrefetch {
     std::string key;
     std::future<std::unique_ptr<hotd::game::GameView::Prepared>> job;
@@ -1121,10 +1134,11 @@ struct ViewPrefetch {
         return std::to_string(chapter) + "|" + pcDir + "|" + std::to_string(blood);
     }
     void start(const std::string& regions, const std::string& dumps, const std::string& texsets, int chapter,
-               const std::string& pcDir, int blood)
+               const std::string& pcDir, int blood, bool force = false)
     {
+        // (force: vita, the intro's world while the start-up pictures show; elsewhere none ahead there, vita_app.cpp)
         const std::string k = keyOf(chapter, pcDir, blood);
-        if (k == key || chapter < 0 || chapter > 3 || std::getenv("HOTD_NO_VIEW_PREFETCH"))
+        if (k == key || chapter < 0 || chapter > 3 || (!force && std::getenv("HOTD_NO_VIEW_PREFETCH")))
             return;
         if (job.valid() && job.wait_for(std::chrono::seconds(0)) != std::future_status::ready)
             return;   // (another one still loading: asked again on a later frame, never waited for here)
@@ -1132,6 +1146,7 @@ struct ViewPrefetch {
             job.get();   // (another chapter or setting: dropped)
         key = k;
         job = std::async(std::launch::async, [=] {
+            offMainCore();
             return hotd::game::GameView::prepare(regions, dumps, texsets, chapter, pcDir, blood, true);
         });
         SDL_Log("view: chapter %d's world: preparing ahead", chapter + 1);
@@ -3237,6 +3252,16 @@ std::string menuRegionsGuess(const std::string& regions, const std::string& cach
     return std::string();
 }
 
+// the arcade's sound (LaunchConfig::sound): on the Vita Auto = the PC sound
+bool boardWanted(const game::LaunchConfig& c)
+{
+#ifdef __vita__
+    return c.sound == 1;
+#else
+    return c.sound != 2;
+#endif
+}
+
 // the sound board's ROMs (src/audio/sound_board.h), as in the files: the regions folder's audiocpu.bin / samples.bin
 // (the files check writes them), else straight from the arcade zip / folder (a developer's extracted regions)
 // vita: the sound ROMs' copies freed once a board has its own (each start keeps them "read once": three copies of
@@ -3254,6 +3279,10 @@ void keepSoundRoms(std::vector<uint8_t>& prog, std::vector<uint8_t>& samples)
 bool loadSoundRoms(const std::string& regions, const std::string& arcade, std::vector<uint8_t>& prog,
                    std::vector<uint8_t>& samples, std::string& err)
 {
+#ifndef HOTD_HAVE_ARCADE_SOUND
+    (void)regions, (void)arcade, (void)prog, (void)samples, (void)err;
+    return true;   // (the recorded board, audio/baked_board.h, reads files of its own)
+#endif
     namespace fs = std::filesystem;
     auto readFile = [](const fs::path& p, std::vector<uint8_t>& out) {
         std::FILE* f = std::fopen(p.string().c_str(), "rb");
@@ -5263,14 +5292,7 @@ int main(int argc, char* argv[])
             SDL_Log("no WAV output: %s", err.c_str());
         // the sound source (LaunchConfig::sound; user 2026-10-20): Auto and Arcade = the arcade sound board (every mode,
         // PC Mode too), PC = the PC sound. No arcade sound ROMs: the PC sound.
-#ifdef __vita__
-        // vita: Auto = the PC sound: the board (the 68000 and the SCSP with its DSP, a sample at a time) is too much for
-        // the console's CPU in the audio callback; Arcade chosen in the options still starts it
-        const bool wantBoard = cfg.sound == 1;
-#else
-        const bool wantBoard = cfg.sound != 2;
-#endif
-        if (wantBoard) {
+        if (boardWanted(cfg)) {
             static std::vector<uint8_t> prog, samples;   // read once
             std::string e;
             if ((!prog.empty() || loadSoundRoms(regions, cfg.arcade, prog, samples, e)) && audio.startBoard(prog, samples, e)) {
@@ -6622,6 +6644,17 @@ int main(int argc, char* argv[])
     netMsg.setStyle(200, 255, 230, 150);
     std::unique_ptr<game::GameView> view;
     int viewChapter = -1;   // select: the chapter whose world the view has loaded
+#ifdef __vita__
+    // vita: a game left for the menu keeps its view (the chapter's world, ~11 s to load), and the next game in the same
+    // chapter with the same models takes it over, as a retry does. Gone when another world is needed (one at a time)
+    std::unique_ptr<game::GameView> keptView;
+    std::string keptKey, viewKey;   // (ViewPrefetch::keyOf)
+    auto dropKept = [&]() {
+        if (keptView) keptView->shutdown();
+        keptView.reset();
+        keptKey.clear();
+    };
+#endif
 
     // menuart: Menu = the PC port's own front end (game/frontend.h), after the files check; the text launcher only on
     // the first start (no files chosen yet), for Options (for now) and when the PC menu art cannot be read
@@ -6910,11 +6943,12 @@ int main(int argc, char* argv[])
     Gun guns[game::kInputPlayers];   // players 3 / 4: the 4P mode (docs/coop4.md)
     // pads (game/pads.h): gamepads (stick / gyro aim) and light guns (absolute pointer devices) per player
     game::Pads pads;
-    pads.virtualOnly = !inputTestFile.empty() || std::getenv("HOTD_GALLERY_SHOT") || std::getenv("HOTD_JUKEBOX_SHOT") || std::getenv("HOTD_CURSOR_TEST");   // the input test: its own virtual pads only (a real pad plugged in changes nothing)
+    pads.virtualOnly = !inputTestFile.empty() || std::getenv("HOTD_GALLERY_SHOT") || std::getenv("HOTD_JUKEBOX_SHOT") || std::getenv("HOTD_CURSOR_TEST") ||
+                       (std::getenv("HOTD_KEYS") && std::strstr(std::getenv("HOTD_KEYS"), "pad="));   // the input test: its own virtual pads only (a real pad plugged in changes nothing)
     game::LightGuns lightGuns;
     gLightGuns = &lightGuns;
     game::GunFlash gunFlash;   // padpass: the shot flash's cycle (Controls > Shot Flash)
-    if (!inputTestFile.empty() || std::getenv("HOTD_SCENE_TEST") || std::getenv("HOTD_CURSOR_TEST"))   // the hidden test window never has the focus: SDL would drop the pads' events
+    if (!inputTestFile.empty() || std::getenv("HOTD_SCENE_TEST") || std::getenv("HOTD_CURSOR_TEST") || std::getenv("HOTD_KEYS"))   // the hidden test window never has the focus: SDL would drop the pads' events
         SDL_SetHint(SDL_HINT_JOYSTICK_ALLOW_BACKGROUND_EVENTS, "1");
     pads.configure(cfg);
     lightGuns.configure(cfg);
@@ -7371,6 +7405,9 @@ int main(int argc, char* argv[])
                 return;
             }
             liveJobKey = key;
+#ifdef __vita__
+            dropKept();   // (one world at a time)
+#endif
             const std::string rg = regions, dm = dumps, ts = texsets;
             liveJob = std::async(std::launch::async, [rg, dm, ts, pcDir, blood] {
                 LivePrep p;
@@ -7743,6 +7780,9 @@ int main(int argc, char* argv[])
     // a runtime for prvModels' run loaded on a worker (withView: its view prepared too; else the one kept)
     auto prvLoad = [&](bool withView) {
         const std::string rg = regions, dm = dumps, ts = texsets, pcDir = prvModels == 1 ? menu.cfg.pc : std::string();
+#ifdef __vita__
+        dropKept();
+#endif
         prvJob = std::async(std::launch::async, [rg, dm, ts, pcDir, withView] {
             PrvPrep p;
             p.host = std::make_unique<game::Host>();
@@ -7973,8 +8013,85 @@ int main(int argc, char* argv[])
             prvStop();
         return true;
     };
+    // vita: the loading screen between the menu (or the start-up pictures) and a game: what starts and the buttons, with a
+    // bar that moves while a worker reads the files (loadingWait); the last part, the graphics' own, is this thread's
+    Overlay loadPic, loadBar;
+    bool loadingOn = false, loadingInit = false;
+    auto loadingFrame = [&](bool full = false) {
+        if (!loadingOn) return;
+        int ww = 0, wh = 0;
+        SDL_GetWindowSizeInPixels(window, &ww, &wh);
+        gl::Viewport(0, 0, ww, wh);
+        gl::ClearColor(0.0f, 0.0f, 0.0f, 1.0f);
+        gl::Clear(gl::COLOR_BUFFER_BIT | gl::DEPTH_BUFFER_BIT);
+        loadPic.drawAt(ww, wh, float(ww) * 0.5f, float(wh) * 0.5f);
+        // (three bars' room: the bar goes to and fro; full: all of it)
+        const float y = float(wh) * 0.64f, bw = float(ww) * 0.1f;
+        const float t = float(SDL_GetTicks() % 1800) / 900.0f, u = t < 1.0f ? t : 2.0f - t, e = u * u * (3.0f - 2.0f * u);
+        if (full)
+            for (int k = -1; k <= 1; ++k) loadBar.drawAt(ww, wh, float(ww) * 0.5f + float(k) * bw, y);
+        else
+            loadBar.drawAt(ww, wh, float(ww) * 0.5f + (e * 2.0f - 1.0f) * bw, y);
+        if (static const char* ls = std::getenv("HOTD_LOADING_SHOT"); ls) {   // (testing: this frame as that PNG)
+            std::vector<uint8_t> px(size_t(ww) * size_t(wh) * 4), up(size_t(ww) * size_t(wh) * 3);
+            gl::ReadPixels(0, 0, ww, wh, gl::RGBA, gl::UNSIGNED_BYTE, px.data());
+            for (int yy = 0; yy < wh; ++yy)
+                for (int x = 0; x < ww; ++x)
+                    for (int c = 0; c < 3; ++c)
+                        up[(size_t(yy) * size_t(ww) + size_t(x)) * 3 + size_t(c)] = px[(size_t(wh - 1 - yy) * size_t(ww) + size_t(x)) * 4 + size_t(c)];
+            static int n = 0;
+            writePng(std::string(ls) + "_" + std::to_string(n++ % 12) + ".png", ww, wh, up);
+        }
+        vrSwap(window);
+    };
+    auto loadingBegin = [&]() {
+        loadingOn = false;
+        if (!launcher || !feLoaded || !game::Frontend::vitaUi() || !inputTestFile.empty()) return;
+        std::string e;
+        if (!loadingInit && (!loadPic.init(e) || !loadBar.init(e))) return;
+        loadingInit = true;
+        const bool intro = titleNow == 1;
+        const std::string name = sceneStarting ? "Cut-scenes" : intro ? "The House of the Dead" : gSurvivalArena >= 0 ? "Survival"
+                                 : bossModeOpt ? "Boss Mode" : gPcMode ? "PC Mode" : menuChapter > 0 ? "Chapter " + std::to_string(menuChapter + 1) : "Arcade";
+        std::vector<std::string> hints;
+        if (!intro && !sceneStarting) {
+            hints = {"Cross: shoot     L / R: reload     START: pause"};
+            if (gSurvivalArena >= 0) hints.push_back("D-pad left / right: change weapon");
+        }
+        std::vector<uint8_t> px;
+        int w = 0, h = 0, ww = 0, wh = 0;
+        if (!fe.vitaLoading(px, w, h, name, hints)) return;
+        loadPic.setImage(px, w, h);
+        SDL_GetWindowSizeInPixels(window, &ww, &wh);
+        const int bw = std::max(8, int(float(ww) * 0.1f)), bh = std::max(3, wh / 136);
+        std::vector<uint8_t> bar(size_t(bw) * size_t(bh) * 4);
+        for (size_t i = 0; i < bar.size(); i += 4) bar[i] = 0xB0, bar[i + 1] = 0x14, bar[i + 2] = 0x0C, bar[i + 3] = 255;
+        loadBar.setImage(bar, bw, bh);
+        loadingOn = true;
+        loadingFrame();
+    };
+    // the bar moves until the worker's job is done (the presses made meanwhile stay queued)
+    auto loadingWait = [&](const auto& job) {
+        while (loadingOn && job.valid() && job.wait_for(std::chrono::milliseconds(4)) != std::future_status::ready) {
+            SDL_PumpEvents();
+            loadingFrame();
+        }
+    };
     // into the game: the files' regions, sound from the PC files, the view with the chosen models, the chapter start
     auto enterGame = [&]() -> bool {
+        loadingBegin();
+        struct LoadingEnd {
+            bool& on;
+            const int& title;
+            ~LoadingEnd()
+            {
+                // (presses made during the load are no shots; before the intro they are: they skip it)
+                if (on && title != 1)
+                    for (const SDL_EventType t : {SDL_EVENT_GAMEPAD_BUTTON_DOWN, SDL_EVENT_KEY_DOWN, SDL_EVENT_MOUSE_BUTTON_DOWN, SDL_EVENT_FINGER_DOWN})
+                        SDL_FlushEvent(t);
+                on = false;
+            }
+        } loadingEnd{loadingOn, titleNow};
         prvStop();         // menus3: the settings pictures' render ends (one game view at a time)
         menuBoardStop();   // prerel: an arcade menu song ends (the board as the game sets it)
         liveStop(false);   // liveattract: the menu's live attract ends (one game view at a time)
@@ -7999,29 +8116,84 @@ int main(int argc, char* argv[])
         const uint64_t s1 = SDL_GetTicksNS();
         const bool pcOk = !launcher || menu.pcOk;
         pcFilesOk = pcOk;
+#ifndef __vita__   // (no window icon there, and THOTD.EXE read whole for it)
         if (launcher && pcOk) setWindowIconFromPc(window, cfg.pc);
+#endif
         audioStart(pcOk ? cfg.pc : std::string());
         const uint64_t s2 = SDL_GetTicksNS();
+#ifdef __vita__
+        // (a kept view of other models or another blood goes before the game is set up: both did not fit, PC models ->
+        // arcade models ran out of memory here)
+        if (keptView && keptKey != ViewPrefetch::keyOf(viewChapter, cfg.models == 1 && pcOk ? cfg.pc : std::string(), viewBlood()))
+            dropKept();
+#endif
+        SharedBytes warmRom, warmData;   // (the game's two ROM files and the PC's paths read by the worker: startGame finds them)
+        if (loadingOn) {
+            loadingWait(gViewPrefetch.job);   // (vita: the intro's world, begun with the start-up pictures: one reader of the card at a time)
+            auto warm = std::async(std::launch::async, [&]() {
+                offMainCore();
+                std::string e;
+                readShared(regions + "/maincpu.bin", warmRom, e);
+                readShared(regions + "/main_data.bin", warmData, e);
+                pmData(cfg.pc);
+            });
+            loadingWait(warm);
+            warm.get();
+        }
         if (!startGame()) {
             menu.status.push_back("Cannot start: " + err);
             return false;
         }
         const uint64_t s3 = SDL_GetTicksNS();
+#ifndef __vita__
         view = std::make_unique<game::GameView>();
+#endif
         viewChapter = int(host.mem().at<uint8_t>(game::A::G::chapter));
         if (viewChapter >= 4)   // the slots past Chapter 4 use a chapter's world (0xC0BB0: 4 / 5 Chapter 1's, 6 the ending Chapter 4's)
             viewChapter = viewChapter == 6 ? 3 : 0;
         // perf: the view the menu prepared ahead (ViewPrefetch: Chapter 1 with the menu's settings), else loaded here
         const std::string viewPc = cfg.models == 1 && pcOk ? cfg.pc : std::string();
+#ifdef __vita__
+        bool again = false;
+        {
+            const std::string k = ViewPrefetch::keyOf(viewChapter, viewPc, viewBlood());
+            if (view) view->shutdown(), view.reset();
+            if (keptView && keptKey == k) {
+                view = std::move(keptView);
+                again = true;
+                view->newGame();
+                SDL_Log("start: the view kept from the last game");
+            } else {
+                dropKept();
+                view = std::make_unique<game::GameView>();
+            }
+            viewKey = k;
+            loadingFrame();
+        }
+        if (!again) {
+#endif
         std::unique_ptr<game::GameView::Prepared> ready = gViewPrefetch.take(viewChapter, viewPc, viewBlood());
         if (ready)
             SDL_Log("start: the view was prepared ahead");
+        else if (loadingOn) {
+            const int ch = viewChapter, bl = viewBlood();
+            auto job = std::async(std::launch::async, [&, ch, bl]() {
+                offMainCore();
+                return game::GameView::prepare(regions, dumps, texsets, ch, viewPc, bl);
+            });
+            loadingWait(job);
+            ready = job.get();
+        }
+        loadingFrame(true);
         if (!(ready ? view->finish(std::move(ready), err) : view->init(regions, dumps, texsets, viewChapter, err, viewPc, viewBlood()))) {
             SDL_Log("%s", err.c_str());
             menu.status.push_back("Cannot start: " + err);
             view.reset();
             return false;
         }
+#ifdef __vita__
+        }
+#endif
         // PC Mode: the characters' own car models (0x1D38..) where the view has them (docs/pcmode.md row 15)
         host.runtime().modelAvailable = [&view](uint32_t m) { return view && view->hasModel(m); };
         host.runtime().ragdollWorld = [&view]() -> const game::RagdollWalls* { return view ? view->ragdollWalls() : nullptr; };   // (leftovers)
@@ -8113,6 +8285,13 @@ int main(int argc, char* argv[])
     };
     auto leaveGame = [&]() {
         audio.silence();   // Esc to the main menu: the game's music and sounds end there (user, 2026-10-16)
+#ifdef __vita__
+        if (view && launcher && !gNet && viewKey == ViewPrefetch::keyOf(viewChapter, cfg.models == 1 && pcFilesOk ? cfg.pc : std::string(), viewBlood())) {
+            dropKept();
+            keptView = std::move(view);
+            keptKey = viewKey;
+        }
+#endif
         if (view)
             view->shutdown();
         view.reset();
@@ -10267,11 +10446,13 @@ int main(int argc, char* argv[])
         }
         if (!feLoaded) {
             std::string ferr;
+            const uint64_t feT0 = SDL_GetTicksNS();
             if (!fe.load(cfg.pc, ferr)) {
                 SDL_Log("front end: %s (the text launcher instead)", ferr.c_str());
                 feFailed = true;
                 return false;
             }
+            SDL_Log("front end: the menu's art read in %.0f ms", double(SDL_GetTicksNS() - feT0) / 1e6);
             feLoaded = true;
             if (const char* dd = std::getenv("HOTD_DUMP_PM_SPRITES"))   // pmfix2 (testing): the PC's portraits as PNGs
                 for (int id = 0xED; id <= 0xF8; ++id) {
@@ -10338,6 +10519,11 @@ int main(int argc, char* argv[])
                         gb.rgb = int(std::strtoul(rgb, nullptr, 16) & 0xFFFFFF);
                     gallery.setBlood(gb);
                     galleryPanel = 0;
+#ifdef __vita__
+                    dropKept();
+#endif
+                    // (vita: the last game's memory too, the intro's or a game's: a chapter of the Gallery did not fit beside it)
+                    if (game::Frontend::vitaUi() && !gOverGame) host.unload();
                     if (!gallery.open(gp, gerr)) {
                         SDL_Log("gallery: %s", gerr.c_str());
                         return;
@@ -10826,7 +11012,7 @@ int main(int argc, char* argv[])
             bindPage = [&](int p) {
                 pads.configure(menu.cfg);
                 fe.extras = game::menuBindRows(p, menu.cfg, gBind, bindHooks);
-                fe.extrasTitle = "Keys & Buttons";
+                fe.extrasTitle = game::Frontend::vitaUi() ? "Buttons" : "Keys & Buttons";
                 fe.extrasTab = -1;
                 fe.extrasExit = [&]() {
                     gBind.cancel("");
@@ -10846,7 +11032,7 @@ int main(int argc, char* argv[])
                     saveCfg();
                     pads.configure(menu.cfg);
                 }
-                if (fe.screen() == 100 && fe.extrasTitle == "Keys & Buttons")
+                if (fe.screen() == 100 && (fe.extrasTitle == "Keys & Buttons" || fe.extrasTitle == "Buttons"))
                     fe.screenExtras();   // (also a time-out found here)
                 return ate;
             };
@@ -10856,7 +11042,7 @@ int main(int argc, char* argv[])
                 if (!gBind.active())
                     return;
                 const Uint64 t = SDL_GetTicks();
-                if (fe.screen() != 100 || fe.extrasTitle != "Keys & Buttons") {
+                if (fe.screen() != 100 || (fe.extrasTitle != "Keys & Buttons" && fe.extrasTitle != "Buttons")) {
                     gBind.cancel("");
                     return;
                 }
@@ -10986,7 +11172,7 @@ int main(int argc, char* argv[])
                                 "What the pad reads now (gyro, stick, crosshair speed) and the gyro's calibration"});
                 game::lightGunRow(rows, "Light Gun Calibration", menu.cfg.gunCal[p], saveCfg);
                 fe.extras = rows;
-                fe.extrasTitle = "Controller: Player " + std::to_string(p + 1);
+                fe.extrasTitle = game::Frontend::vitaUi() ? std::string("Aiming") : "Controller: Player " + std::to_string(p + 1);
                 fe.extrasTab = -1;
                 fe.extrasExit = [&]() {
                     openCategory(game::kCatControls);
@@ -11470,6 +11656,8 @@ int main(int argc, char* argv[])
                 fe.extras = game::menuCategoryRows(k, menu.cfg, hooks);
                 fe.extrasTitle = game::menuCategoryName(k);
                 fe.extrasTab = k;
+                if (game::Frontend::vitaUi())   // (the console's tabs: fewer)
+                    fe.extrasTab = int(std::find(std::begin(game::kVitaTabs), std::end(game::kVitaTabs), k) - std::begin(game::kVitaTabs));
                 fe.extrasExit = nullptr;   // Exit: Options
                 fe.screenExtras();
             };
@@ -11480,9 +11668,18 @@ int main(int argc, char* argv[])
                 fe.extrasExit = [&]() { fe.screenMainMenu(); };
                 fe.screenExtras();
             };
+            if (game::Frontend::vitaUi()) {
+                for (const int k : game::kVitaTabs)
+                    fe.tabs.push_back(game::menuCategoryName(k));
+                fe.onTab = [&](int k) { openCategory(game::kVitaTabs[size_t(k) % std::size(game::kVitaTabs)]); };
+                fe.rowsTrim = [&](std::vector<game::Frontend::Extra>& rows, const std::string& title) {
+                    game::menuVitaRows(rows, title, menu.cfg, hooks);
+                };
+            } else {
             for (int k = 0; k < game::kMenuCategories; ++k)
                 fe.tabs.push_back(game::menuCategoryName(k));
             fe.onTab = [&](int k) { openCategory(k); };
+            }
             fe.onCoop = [&]() { coopPage(); };
             // playerpick: the players' quick choice before a local game (screen 22): the last one from launcher.ini
             // (players= / p2bot..p4bot), kept on Start; never online (the session's seats decide there)
@@ -11653,7 +11850,7 @@ int main(int argc, char* argv[])
                 case F::kJbExit:
                     jukebox.stop();
                     audio.silence();
-                    if (jukeboxBoard && cfg.sound == 2)
+                    if (jukeboxBoard && !boardWanted(menu.cfg))
                         audio.stopBoard();   // (the setting is the PC sound)
                     jukeboxBoard = false;
                     if (fe.onCue) {   // the menu music again (frontend_run's start: cue 1, the menu's song)
@@ -11809,6 +12006,13 @@ int main(int argc, char* argv[])
         // With --auto-start / --input-test it scripts the menus, the pause and the in-game Settings (a hidden window)
         if (static const char* ks = std::getenv("HOTD_KEYS"); ks) {
             static std::vector<std::pair<int, SDL_Keycode>> ups;   // (each key let go 2 loops later: the menus read held arrows)
+            static std::vector<std::pair<int, std::pair<SDL_Joystick*, SDL_GamepadButton>>> padUps;
+            for (size_t u = 0; u < padUps.size();)
+                if (padUps[u].first <= loops) {
+                    SDL_SetJoystickVirtualButton(padUps[u].second.first, padUps[u].second.second, false);
+                    padUps.erase(padUps.begin() + std::ptrdiff_t(u));
+                } else
+                    ++u;
             for (size_t u = 0; u < ups.size();)
                 if (ups[u].first <= loops) {
                     SDL_Event ev{};
@@ -11836,6 +12040,23 @@ int main(int argc, char* argv[])
                     }
                     if (k == "quit") {
                         running = false;
+                        continue;
+                    }
+                    if (k.rfind("pad=", 0) == 0) {   // "pad=<SDL's button name>": a virtual pad's button, 4 loops held
+                        static SDL_Joystick* vj = nullptr;
+                        if (!vj) {   // ("pad=on" early: the first refreshes ignore its buttons)
+                            SDL_VirtualJoystickDesc d;
+                            SDL_INIT_INTERFACE(&d);
+                            d.type = SDL_JOYSTICK_TYPE_GAMEPAD;
+                            d.naxes = SDL_GAMEPAD_AXIS_COUNT;
+                            d.nbuttons = SDL_GAMEPAD_BUTTON_COUNT;
+                            d.name = "Test pad";
+                            if (const SDL_JoystickID id = SDL_AttachVirtualJoystick(&d)) vj = SDL_OpenJoystick(id);
+                        }
+                        if (const SDL_GamepadButton b = SDL_GetGamepadButtonFromString(k.c_str() + 4); vj && b != SDL_GAMEPAD_BUTTON_INVALID) {
+                            SDL_SetJoystickVirtualButton(vj, b, true);
+                            padUps.push_back({loops + 4, {vj, b}});
+                        }
                         continue;
                     }
                     SDL_Event ev{};
@@ -11868,6 +12089,9 @@ int main(int argc, char* argv[])
             audio.pause(false);
             menuAudioHeld = false;
         }
+#ifdef __vita__
+        hotd::vita::fullView(screen != Screen::Game);   // the menus at the screen's 960 x 544, the game at its own size
+#endif
         int lw, lh, ww, wh;
         SDL_GetWindowSize(window, &lw, &lh);
         SDL_GetWindowSizeInPixels(window, &ww, &wh);
@@ -11962,6 +12186,9 @@ int main(int argc, char* argv[])
                         audio.silence();                           // (the menu's cue 22 waits for the menu)
                         menuBoardStop();                           // (and the arcade menu song: no CD files, user 2026-10-31)
                         // (liveattract: the Remake style's boot: the SEGA logo only, then the attract from the story)
+                        // vita: the intro's world loads on a worker while the start-up pictures show
+                        if (std::string e2; game::Frontend::vitaUi() && cfg.title && arcadeRegions(e2))
+                            gViewPrefetch.start(regions, dumps, texsets, 0, menu.cfg.models == 1 ? menu.cfg.pc : std::string(), bloodOf(menu.cfg), true);
                         fe.splashStart(uint32_t(SDL_GetTicks()), false, remakeBoot && !pcScreens);
                     }
                     SDL_HideCursor();
@@ -12181,7 +12408,19 @@ int main(int argc, char* argv[])
             float sc, fx0, fy0;   // (the picture fitted inside the window: Hud::drawPicture)
             game::Hud::pictureRect(fe.canvasWidth(), game::Frontend::kHeight, float(lw), float(lh), sc, fx0, fy0);
             SDL_Event e;
+#ifdef __vita__
+            // (presses made while the menu loaded, seconds with the old picture: not the menu's, which nobody saw yet)
+            static Uint64 menuPoll = 0;
+            const Uint64 pollNow = SDL_GetTicks();
+            const bool stalePress = pollNow - menuPoll > 1000 && !fe.splashActive();
+            menuPoll = pollNow;
+#endif
             while (SDL_PollEvent(&e)) {
+#ifdef __vita__
+                if (stalePress && (e.type == SDL_EVENT_KEY_DOWN || e.type == SDL_EVENT_GAMEPAD_BUTTON_DOWN ||
+                                   e.type == SDL_EVENT_MOUSE_BUTTON_DOWN))
+                    continue;
+#endif
                 if (bindEvent && bindEvent(e))   // keybind: the Keys & Buttons page waits for a key / button
                     continue;
                 if (gunAssignEvent && gunAssignEvent(e))   // ipolish: a seat waits for a light gun's trigger pull
@@ -12552,6 +12791,9 @@ int main(int argc, char* argv[])
                     if (jid && !nav && pads.playerOf(jid) >= 0 && pads.event(e))
                         continue;
                 }
+                if (game::Frontend::vitaUi() && !fe.splashActive() && fe.screen() == 1 &&
+                    (e.type == SDL_EVENT_GAMEPAD_BUTTON_DOWN || e.type == SDL_EVENT_GAMEPAD_BUTTON_UP) && e.gbutton.button == SDL_GAMEPAD_BUTTON_START)
+                    continue;   // (vita: START does nothing on the main menu: Cross chooses)
                 // padglyphs: a pad's touchpad / gyro move the bone hand (menu_cursor.h); its touches and the
                 // touchpad's click are the cursor's (not the touchpad's aim / reload of play)
                 if (!fe.rangeShown()) {
@@ -12859,7 +13101,13 @@ int main(int argc, char* argv[])
             const bool splashing = fe.splashActive();
             fe.promptChoice = menu.cfg.padPrompts, fe.buttonStyle = menu.cfg.buttonStyle;   // padglyphs: Controls > Button Prompts / Style
             fe.iconOutline = menu.cfg.iconOutline != 0;   // menus3: Controls > Icon Outline
+#ifdef __vita__
+            const uint64_t feT0 = SDL_GetTicksNS();
+#endif
             fe.update(in, uint32_t(SDL_GetTicks()));
+#ifdef __vita__
+            if (const uint64_t t = SDL_GetTicksNS() - feT0; t > 200000000) SDL_Log("front end: a menu update took %.0f ms", double(t) / 1e6);
+#endif
             if (gOverGame && (fe.screen() == 1 || fe.screen() == 21))
                 continue;   // (fxux: the in-game Settings closed: the pause next loop, no main menu frame between)
             // HOTD_MENU_PERF_TOUR=N (menuperf, docs/performance.md): every Remake page in turn, N frames each, Down then
@@ -13104,6 +13352,7 @@ int main(int argc, char* argv[])
             if (splashing && !fe.splashActive()) {   // the start-up splash ended: the attract (else the menu)
                 // (menuhost: never while hosting / joining from the menu: the attract's game screen does not poll the
                 // waiting room, so the host would answer no joiner and a joiner would lose the host)
+                // (vita: the intro once, then the main menu, which stays)
                 if (!online.busy() && enterAttract()) {
                     attractKind = menu.cfg.menuStyle == 1 ? 1 : 0;
                     attractRanked = false;
@@ -13168,7 +13417,7 @@ int main(int argc, char* argv[])
             // blood2: a Remake screen composed on the GPU at the window's resolution (Hud::drawRemake)
             // (perf: HOTD_MENU_CPU=1 the old way, the CPU composing; HOTD_MENU_PERF=1 the frame's CPU and CPU + GPU time)
             static const bool menuCpu = std::getenv("HOTD_MENU_CPU") != nullptr, menuPerf = std::getenv("HOTD_MENU_PERF") != nullptr;
-            fe.setOutputHeight(wh);
+            fe.setOutputHeight(wh, ww);
             // (regallery: the Remake Gallery's pages always: the page over the model needs the layers)
             fe.gpuLayers = (!menuCpu || fe.galleryRE()) && fe.remakeScreen() && !fe.splashActive() && !(fe.galleryRemake() && gallery.isOpen());
             fe.render(feCanvas);
@@ -14030,6 +14279,7 @@ int main(int argc, char* argv[])
             if (relMice)
                 SDL_Log("input: a second mouse (%u, P1 %u): relative mode, one crosshair per mouse", unsigned(mouse2), unsigned(mouse1));
         }
+        pads.weaponShoulders = rt.weapons.live && !paused;   // (paused: the buttons are the pause menu's)
         SDL_Event e;
         // pmfix2 (testing, HOTD_MENU_PCMODE): a game before the last one goes back to the menu at its frame 600
         if (gMenuPmLeft > 0 && !feAttract && screen == Screen::Game && (gPcMode || gScene.active()) && rt.frameCount >= (gScene.active() ? 32300u : 600u)) {
@@ -14043,9 +14293,11 @@ int main(int argc, char* argv[])
         // background is that attract running on
         if (feAttract && attractKind == 1 && screen == Screen::Game) {
             const int16_t mode = rt.mem.at<int16_t>(game::A::G::game_mode);
-            if (mode == 6 || mode == 7)
+            // vita: the story and the title after it, once; no demos (attractRanked: the story came)
+            const bool vitaIntro = game::Frontend::vitaUi();
+            if (vitaIntro ? mode == 9 : mode == 6 || mode == 7)
                 attractRanked = true;
-            else if (attractRanked) {
+            else if (attractRanked && !(vitaIntro && mode == 2)) {
                 SDL_Log("front end: the boot's attract went round once: the main menu");
                 feAttract = false;
                 attractKind = 0;
@@ -14295,8 +14547,17 @@ int main(int argc, char* argv[])
                 // (0x12FDB84 bits 0 / 1) or an Escape / Enter / keypad Enter / Space edge -> frontend_state 7 (the
                 // menus). Ours: any key or button (the start keys too: this attract does not start a game)
                 feAttract = false;
+#ifdef __vita__
+                const uint64_t b0 = SDL_GetTicksNS();
+#endif
                 leaveGame();
+#ifdef __vita__
+                const uint64_t b1 = SDL_GetTicksNS();
+#endif
                 screen = backToMenu();
+#ifdef __vita__
+                SDL_Log("front end: the attract left in %.0f ms, the menu started in %.0f", double(b1 - b0) / 1e6, double(SDL_GetTicksNS() - b1) / 1e6);
+#endif
                 if (attractKind == 2 && screen == Screen::Menu) {   // (liveattract: the Gallery's Attract Demo: its page,
                     fe.mainMenuGroup(2);                            // its Exit back to Extras)
                     fe.screenScenes();
@@ -14802,6 +15063,7 @@ int main(int argc, char* argv[])
         // (no 0 / 2 tick beats when the render rate is the tick rate too); the long-run rate stays exact. The input
         // test: one game frame per loop. bugs3 (#27): while the swap paces the frames, the loop's time is the display's
         // steady beat (gamePace, game/frame_pace.h), not the clock's wake-up after the swap
+        VITA_PERF_MARK(LoopEvents);
         const Uint64 pacing = !gNet && !inputTest ? paceNs : 0;
         const Uint64 loopRaw = SDL_GetTicksNS();
         const Uint64 now = gamePace.now(loopRaw, pacing);
@@ -15201,6 +15463,9 @@ int main(int argc, char* argv[])
                 if (ahead ? fresh->finish(std::move(ready), err) : fresh->init(regions, dumps, texsets, c, err, pcDir, viewBlood())) {
                     view->shutdown();
                     view = std::move(fresh);
+#ifdef __vita__
+                    viewKey = ViewPrefetch::keyOf(c, pcDir, viewBlood());
+#endif
                     prevFrame.valid = false;   // rate: nothing to blend from in another world
                     SDL_Log("chapter %d: the view loaded its world (%s, %.0f ms in this frame)", c + 1, ahead ? "prepared ahead" : "here",
                             double(SDL_GetTicksNS() - l0) / 1e6);
@@ -15254,6 +15519,7 @@ int main(int argc, char* argv[])
             if (skipFast && !cutSceneNow(rt))   // the skipped scene is over: the game's pace again from here
                 break;
         }
+        VITA_PERF_MARK(LoopTicks);
         if (paused || sceneHold || lightGuns.calibrating() || now > next + 4 * frameNs || skipFast)
             next = now;
         if (inputTest)
@@ -15744,7 +16010,9 @@ int main(int argc, char* argv[])
                 if (!c.done) SDL_Log("checkpoint not reached: %s", c.name.c_str());
             running = false;
         }
+        VITA_PERF_MARK(LoopDraw);
         vrSwap(window);   // (quest: none on Android in VR)
+        VITA_PERF_MARK(LoopEnd);
         ++timing.renders;
         if (timing.renders == 1 && std::getenv("HOTD_STARTUP_TIME")) {   // perf: the game's first frame (--auto-start), then the end
             std::printf("startup: the game's first frame at %.0f ms\n", sinceStartMs());
@@ -15825,6 +16093,9 @@ int main(int argc, char* argv[])
     if (audioOn)
         audio.shutdown();
     leaveGame();
+#ifdef __vita__
+    dropKept();
+#endif
     if (util::fullscreenLive() >= 0 && !automated) {   // the game opens the way it was left (F11 in play)
         game::LaunchConfig keep;
         keep.base = cfg.base;

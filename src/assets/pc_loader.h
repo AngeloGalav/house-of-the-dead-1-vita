@@ -51,8 +51,12 @@ public:
     std::string status() const override { return status_; }
     int stageCount() const override { return 4; }
     std::unique_ptr<StageData> loadStage(int stage, std::string& err) override;
+    // vita: one creature / prop model (CREAT1 / CREAT2.RBH) made when the game first draws it (GameView::lazyModel); the
+    // stage's texture set has every page those files use. False: not in them, or without polygons
+    bool buildModel(const StageData& stage, uint32_t id, Model& model);
 
 private:
+    std::vector<uint8_t> creat_[2];   // (buildModel: the two files, read at its first call)
     PcConfig cfg_;
     bool available_ = false;
     std::string status_;

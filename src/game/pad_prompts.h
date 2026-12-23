@@ -29,6 +29,7 @@ enum PadStyleExtra {
     kPsSteamDeck,        // Steam Deck (28DE:1205)
     kPsGeneric,          // an unknown pad's DirectInput / HID buttons: Button 1 ..
     kPsXboxSeries,       // Xbox Series X|S (045E:0B12 / 0B13 / 0B20 / 0B21; SDL: XBOXONE): its own icons
+    kPsVita,             // the PS Vita's own buttons (Cross .. Triangle, L / R; no icon packs: drawn)
     kPsLast
 };
 enum PromptFamily { kPfXbox, kPfPlayStation, kPfNintendo, kPfSteam, kPfGeneric };

@@ -33,6 +33,7 @@ struct PauseInput {
     // items, -1 none) and whether the pointer moved this frame; pointing at an item selects it, a click there chooses it
     int hover = -1;
     bool pointerMoved = false;
+    bool pad = false;   // the activate came from a pad's button: the lit item, wherever the crosshair stands
 };
 
 class Pause {

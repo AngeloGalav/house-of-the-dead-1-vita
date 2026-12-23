@@ -82,6 +82,11 @@ struct MenuHooks {
 
 // the rows of a category's page
 std::vector<Frontend::Extra> menuCategoryRows(int category, LaunchConfig& c, const MenuHooks& h);
+// vita: a settings page's rows for the console (Frontend::rowsTrim): what only a PC has goes (windows, displays, the mouse,
+// the keyboard, light guns, players 2-4, Steam, updates, mods), and the Gameplay page joins the Game one ("Options")
+void menuVitaRows(std::vector<Frontend::Extra>& rows, const std::string& title, LaunchConfig& c, const MenuHooks& h);
+// and the categories that have a tab there, in order
+inline constexpr int kVitaTabs[] = {kCatVideo, kCatAudio, kCatControls, kCatSystem};
 // fxux: a settings page's rows opened from the pause (Frontend::rowsFilter): "from the next game" notes, the rows a
 // game cannot change grey (online: every game rule too)
 void menuInGameRows(std::vector<Frontend::Extra>& rows, const std::string& title, bool online);

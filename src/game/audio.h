@@ -23,7 +23,12 @@
 #include <thread>
 #include <vector>
 
-namespace hotd::audio { class SoundBoard; }
+// the arcade board: the emulated one (HOTD_ARCADE_SOUND), else its sounds as recordings (the Vita: audio/baked_board.h)
+#ifdef HOTD_HAVE_ARCADE_SOUND
+namespace hotd::audio { class SoundBoard; using Board = SoundBoard; }
+#else
+namespace hotd::audio { class BakedBoard; using Board = BakedBoard; }
+#endif
 
 struct SDL_AudioStream;
 
@@ -67,7 +72,7 @@ public:
     bool musicOn() const { return musicOn_; }
     // leaving play / the attract: the music and sounds end, the arcade board's too (user 2026-10-18: the attract's board
     // music went on under the menu music)
-    void silence() { stopMusic(); stopAll(); musicHeld_ = false; resetBoard(); }
+    void silence() { stopMusic(); stopAll(); musicHeld_ = allHeld_ = false; resetBoard(); }
     void resetBoard();
     // the in-game pause (game/pause.h): true holds every sound that plays and the music where they are, false lets them
     // go on from there (never cued again); sounds started while held play
@@ -196,6 +201,9 @@ private:
     std::string voiceDir_;   // setVoiceDir
     bool reloadVoice_ = true;   // setReloadVoice
     std::map<int, TrackFile> tracks_;   // track number -> its file (indexTracks)
+#ifdef __vita__
+    std::string loaded_;   // vita: the PC folder and the voices the bank was read from: not read again at every start
+#endif
     bool tracksIndexed_ = false;
     std::set<int> loggedTracks_;        // tracks whose file was logged
     std::vector<Cue> cues_;
@@ -220,7 +228,18 @@ private:
     uint64_t wavFrames_ = 0;
     double wavFrac_ = 0;
     double tickHz_ = 60.0;
-    std::unique_ptr<audio::SoundBoard> board_;
+    std::unique_ptr<audio::Board> board_;
+    // the recorded board's song (BakedBoard::Song): read by a thread of its own, played with the board
+    void bakedCommand(uint32_t code);
+    void stopBoardSong();
+    std::string bakedDir_;
+    std::unique_ptr<Music> boardSong_;
+    float boardSongGain_ = 1;
+    std::thread boardSongThread_;
+    std::mutex boardSongLock_;              // the four below
+    struct BoardSongWant { std::string path; int64_t loopStart = -1; float gain = 1; uint32_t gen = 0; bool set = false; } boardSongWant_;
+    bool boardSongWorking_ = false;
+    std::atomic<uint32_t> boardSongGen_{0};
     bool boardOn_ = false, boardHeld_ = false;
     float boardPeak_ = 0, boardVolume_ = -1;
     std::vector<float> boardBuf_;

@@ -90,8 +90,9 @@ void Pause::frame(const Runtime& rt, const PauseInput& in)
     else if (in.mouseDy > 15)
         selection_ = last;
     // ours: the pointer on an item selects it (when it moved, so the arrow keys still work with the pointer at rest),
-    // and a click on an item chooses that item
-    if (in.hover >= 0 && in.hover <= last && (in.pointerMoved || in.activate))
+    // and a click on an item chooses that item (a pad's button: the lit one; the crosshair, often in the middle of the
+    // screen where the items are, took the choice from the d-pad)
+    if (in.hover >= 0 && in.hover <= last && (in.pointerMoved || (in.activate && !in.pad)))
         selection_ = in.hover;
     if (in.down) {
         if (++selection_ > last)

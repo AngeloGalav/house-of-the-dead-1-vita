@@ -1058,6 +1058,7 @@ void Frontend::remakeScenes(const ScenesText& s, const GalleryText& g)
         y += 3;
     }
     for (const char* l : {"While watching: Space pause, R replay, M slow,", "F free cam, C clean, T subtitles, A actors, Esc back"}) {
+        if (vitaUi()) break;   // (no keyboard)
         Widget* k = rWidget(c.rx, y, c.rw, 8, &Frontend::drawRText, l);
         k->user = int(kRowOff), k->id = 0;
         y += 12;

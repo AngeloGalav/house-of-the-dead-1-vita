@@ -168,7 +168,17 @@ private:
         Shading shading;
         gl::GLuint layers = 0, layersBrown = 0, luma = 0, xlat = 0, pal = 0;
 #ifdef __vita__
+        float atlas[2] = {4096.0f, 1024.0f};   // vita: the texture sheet's size in texels
+        gl::GLuint lumaT = 0;   // vita: the luma curves by shade, 16 x 129 (the last: 255, untextured), unit 9 (kArcFs)
+        float par[32][4] = {};  // vita: diffuse, ambient, the specular's scale and power (kArcVs uM2)
         gl::GLuint luma2 = 0;   // vita: the luma curves by packed texel byte (render/vita_shaders.cpp kWorldLeanFs), unit 9
+        // vita: the finished colours (Renderer::colourTable), unit 10: 64 light steps x 1024 palette entries and
+        // kOverRows more (DrawItem::palOver's); what they were made from, to redo only the rows that changed
+        mutable gl::GLuint colTab = 0;
+        mutable uint32_t colStamp = 0;
+        mutable std::vector<uint16_t> colHave;
+        std::vector<uint8_t> xlatCpu;
+        std::vector<uint16_t> palCpu;
 #endif   // layersBrown: PC, TextureSet::layersBrown   // pal: Model 2 polygon palette (TextureSet::basePalette)
         bool lightKnown = false;
         float lightDir[3] = {0, 1, 0}, diffuse[32] = {}, ambient[32] = {}, specScale[32] = {}, specCtl[32] = {};
@@ -185,6 +195,12 @@ private:
         std::map<uint64_t, uint32_t> replVirtual;   // texture packs: StageReplacements::virtualKeys
         std::set<uint32_t> replModels;              // texture packs: model keys drawn from a pack's OBJ (updateModel leaves them)
         std::map<uint32_t, int> modelDepth;         // depthopt: a mod's items' own depth mode (StageReplacements::modelDepth)
+#ifdef __vita__
+        bool arc = false;                           // vita: its buffers hold ArcVertex, its textures are 4-bit palette ones
+        bool pc = false;                            // vita: arc, of the PC's models (pcVertices, the PC programs)
+        int pcCols = 1, pcRows = 1, pcPages = 0;    // the pages' atlas; the page past them: the untextured polygons' colours
+        std::vector<std::array<uint32_t, 32>> pcClear;   // a page's 8 x 8 blocks with see-through texels, a bit each
+#endif
         gl::GLuint sortBuf = 0, sortTex = 0;        // Draw Depth "Arcade Sort": 4 RGBA32F texels per triangle (sortKeysOf)
         std::vector<std::pair<gl::GLuint, gl::GLuint>> chunks;   // uploadModel's models: a vertex array and buffer each
     };
@@ -197,6 +213,36 @@ private:
     // vertices those are. The coplanar layers are told apart by their depth bias (markCoplanarLayers), not this order
     static const Vertex* solidFirst(const Vertex* v, size_t n, std::vector<Vertex>& tmp, int& solid);
 #endif
+#ifdef __vita__
+    // vita: a corner of an arcade polygon as its own programs read it (render/vita_shaders.cpp kArcVs): what the general
+    // vertex program works out of Vertex for every corner of every frame, once
+    struct ArcVertex {
+        float pos[3], uv[2];
+        int16_t normal[4];
+        uint16_t rect[4];
+        uint8_t bits[4], col[4];
+        uint16_t pal, pad;
+        float plane;
+    };
+    static void arcVertices(const Vertex* v, size_t n, std::vector<ArcVertex>& out);   // (added at out's end)
+    static void arcLayout();
+    static void pcVertices(const GpuStage& g, const Vertex* v, size_t n, std::vector<ArcVertex>& out);   // the PC's
+    // the PC mesh's vertices with kTranslucent where a triangle's part of its page has see-through texels (solidFirst)
+    static const Vertex* pcMarked(const GpuStage& g, const Vertex* v, size_t n, std::vector<Vertex>& tmp);
+    struct ArcProgram {
+        gl::GLuint program = 0;
+        gl::GLint item = -1, light = -1, fade = -1;
+        const void* setSent = nullptr;       // the set whose light parameters it has
+        size_t itemSent = size_t(-1);        // the item, and its set, whose uniforms it has
+        const void* itemSet = nullptr;
+        float fadeSent = -1.0f;
+    };
+    ArcProgram arc_[4];                      // the solid polygons', the ones with see-through texels; the PC models' two
+    bool arcOk_ = false;
+    void initArc();
+    void arcItem(const DrawItem& it, const GpuSet& s, const RenderOptions& opt, float out[20][4]) const;
+    float arcVp_[16] = {}, arcEye_[3] = {}, arcFwd_[3] = {}, arcScale_[2] = {}, arcNear_ = 1.0f;   // (this draw's camera)
+#endif
     std::map<const StageData*, GpuStage> stages_;
     struct Resolved { const GpuStage* g = nullptr; const std::vector<Range>* ranges = nullptr; };
     std::vector<Resolved> resolved_;   // perf: draw's items -> their stage and model ranges (kept: no allocation a frame)
@@ -205,6 +251,17 @@ private:
     // shader's samplers always point at a complete texture of their own type; empty units are undefined on some drivers)
     gl::GLuint spareUint_ = 0, spareFloat_ = 0, spareArray_ = 0;
     void makeSpareTextures();
+#ifdef __vita__
+    static constexpr int kOverRows = 16;
+    uint16_t animCpu_[1024] = {}, overWord_[kOverRows] = {};   // the palette animation, the overriding colours in use
+    int overNext_ = 0;
+    bool palAnimSent_ = false;
+    uint32_t tabStamp_ = 1, tabAll_ = 1;   // the last change of anything the colour tables are made from; of all rows
+    struct TabLook { bool grey = false; int gamma = 0, black = 0; uint8_t sepia[64][3] = {}; } tabLook_;
+    void colourLook(const std::vector<DrawItem>& items, const RenderOptions& opt, int gamma, int black);
+    int overRow(uint16_t word) const;
+    void colourTable(const GpuSet& s) const;   // (its texture bound on the active unit)
+#endif
     gl::GLuint programBand_ = 0;   // depthfix: the same shaders with KEY_BAND_FRAG (Depth Buffer's key band per pixel)
     gl::GLint uViewProj_ = -1, uOffset_ = -1, uShading_ = -1, uLighting_ = -1, uLightDir_ = -1, uAmbient_ = -1, uFilter_ = -1, uTransp_ = -1;
     gl::GLint uRot_ = -1;

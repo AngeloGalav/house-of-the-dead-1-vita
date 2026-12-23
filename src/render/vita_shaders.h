@@ -39,5 +39,19 @@ void worldDraw(WorldDraw kind);
 int viewW();
 int viewH();
 void setViewSize(int w, int h);
+// framebuffer 0 the screen itself, 960 x 544 (the menus), or the game's picture again: between two frames
+void fullView(bool on);
+
+// the texels of the 2D texture bound on the active unit (RGBA8: linear, rows of the width rounded up to 8), to write a
+// few of them in place: vitaGL's glTexSubImage2D copies the whole texture first when it was drawn lately
+void* boundTexels();
+
+// the texture bound on the active unit, uploaded with two shades 0-15 a byte (the even x low), read by the GPU as its
+// 4-bit palette format from now on: twice as wide, r the shade (16 x shade + 8) / 255, a 0 for the shade 15. After the
+// texture's own settings (nearest). False: left as it was
+bool boundAsP4();
+
+// n float4 of the bound program's uniform (gl.h has no glUniform4fv)
+void uniform4v(int loc, int n, const float* x);
 
 } // namespace hotd::vita

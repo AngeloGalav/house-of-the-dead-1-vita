@@ -7,7 +7,7 @@
 
 namespace hotd::vitaperf {
 
-enum Slot { Logic, Sound, View, Gl3d, HudUnder, Hud, Menu, Lap0, Lap1, Lap2, Lap3, Lap4, Lap5, HudCells, HudSend, kSlots };
+enum Slot { Logic, Sound, View, Gl3d, HudUnder, Hud, Menu, Lap0, Lap1, Lap2, Lap3, Lap4, Lap5, HudCells, HudSend, LoopEvents, LoopTicks, LoopDraw, LoopEnd, kSlots };
 uint64_t nowUs();
 void add(Slot s, uint64_t us);
 enum Counter { RomPages, SkinRebuilds, kCounters };
@@ -29,7 +29,11 @@ struct Scope {
 // the parts of one function: VITA_PERF_LAPS() at its start, VITA_PERF_LAP(k) at the end of part k (Lap0..Lap5)
 #define VITA_PERF_LAPS() uint64_t vitaPerfLap_ = hotd::vitaperf::nowUs()
 #define VITA_PERF_LAP(k) do { const uint64_t t_ = hotd::vitaperf::nowUs(); hotd::vitaperf::add(hotd::vitaperf::Lap##k, t_ - vitaPerfLap_); vitaPerfLap_ = t_; } while (0)
+// main.cpp's game loop: the time since the mark before goes to the slot (the scopes inside it count there too)
+inline uint64_t vitaPerfMark_ = 0;
+#define VITA_PERF_MARK(slot) do { const uint64_t t_ = hotd::vitaperf::nowUs(); if (vitaPerfMark_) hotd::vitaperf::add(hotd::vitaperf::slot, t_ - vitaPerfMark_); vitaPerfMark_ = t_; } while (0)
 #else
+#define VITA_PERF_MARK(slot) ((void)0)
 #define VITA_PERF_SCOPE(slot) ((void)0)
 #define VITA_PERF_LAPS() ((void)0)
 #define VITA_PERF_LAP(k) ((void)0)

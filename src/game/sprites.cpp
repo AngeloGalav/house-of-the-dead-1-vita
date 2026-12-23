@@ -300,7 +300,7 @@ void Runtime::sprite_cells(uint32_t layer, int a, int b, int x, int y, uint32_t 
     if (trace && w > 0 && h > 0 && cell(layer, x, y) != uint16_t(base + mem.at<uint16_t>(src)))
         std::fprintf(stderr, "frame %llu sprite 0x%X layer %X at %d,%d\n", (unsigned long long)frameCount, sprite, layer, x, y);
     pc_cells_put(layer, x, y, sprite, w, h);
-    if (layer == 0x1002000)
+    if (layer == 0x1002000 || layer == 0x1004000)
         cardLatchFlush();
     for (int r = 0; r < h; ++r)
         for (int c = 0; c < w; ++c, src += 2) {
@@ -363,9 +363,6 @@ void Runtime::sprite_draw_clipped(uint32_t layer, int a, int b, int x, int y, in
         rows -= rows + y - (cy1 + 1);
     // the PC picture: only the part the arcade's cells show (pcpolish2: the route map's lower parts, records 0xC1790)
     const bool whole = skipL == 0 && skipT == 0 && cw == w && rows == mem.at<uint16_t>(lay + 2);
-    if (cw > 0 && rows > 0)
-        pc_cells_put(layer, x, y, sprite, cw, rows,
-                     whole ? 0u : uint32_t(skipL & 0xFF) | uint32_t(skipT & 0xFF) << 8 | uint32_t(cw & 0xFF) << 16 | uint32_t(rows & 0xFF) << 24);
     // polish2: the chapter card's film flicker (kind177_chapter_card_frame 0x9B1C0) writes the lower half (rows
     // 24-47) on even frames and, after waiting for the raster (the beam already past the upper half), the upper half
     // (rows 0-23) on odd frames with the next even frame's picture. On the Model 2 that upper write is only seen from
@@ -373,7 +370,16 @@ void Runtime::sprite_draw_clipped(uint32_t layer, int a, int b, int x, int y, in
     // Drawn at once (the frame's end state), every odd frame showed the two halves of different pictures (a seam
     // across the card's middle). So the upper half's cells reach tile RAM at the next frame's start (or before a
     // later draw on the same layer in this frame: the card's end). UNVERIFIED (teaser): the latch is the display's.
-    const bool latch = layer == 0x1002000 && cy0 == 0 && cy1 == 23 && sprite >= 0x7D && sprite <= 0x7F;
+    // (and the intro's date and caption cards, sprite_scroll 0x15EE0, on their own layer: the same two halves)
+    const bool cardRows = cx0 == 0 && cx1 == 61 && (layer == 0x1002000 ? sprite >= 0x7D && sprite <= 0x7F : layer == 0x1004000);
+    const bool latch = cardRows && cy0 == 0 && cy1 == 23, lower = cardRows && layer == 0x1002000 && cy0 == 24 && cy1 == 47;
+    // the PC's picture of the chapter card: whole, with the lower half's, every other frame (as attract.cpp has the date
+    // cards with PC models): in halves they showed different scratches, a seam across the middle
+    if (lower)
+        pc_cells_put(layer, 0, 0, sprite, w, mem.at<uint16_t>(lay + 2));
+    else if (cw > 0 && rows > 0 && !(latch && layer == 0x1002000))
+        pc_cells_put(layer, x, y, sprite, cw, rows,
+                     whole ? 0u : uint32_t(skipL & 0xFF) | uint32_t(skipT & 0xFF) << 8 | uint32_t(cw & 0xFF) << 16 | uint32_t(rows & 0xFF) << 24);
     for (int r = 0; r < rows; ++r) {
         src += uint32_t(skipL * 2);
         for (int c = 0; c < cw; ++c, src += 2) {
@@ -400,7 +406,7 @@ void Runtime::cardLatchFlush()
 void Runtime::sprite_draw(uint32_t layer, int x, int y, int sprite)
 {
     sprites_ensure();
-    if (layer == 0x1002000)
+    if (layer == 0x1002000 || layer == 0x1004000)
         cardLatchFlush();
     const uint32_t lay = sheet_layout(uint32_t(sprite));
     const int w = mem.at<uint16_t>(lay), h = mem.at<uint16_t>(lay + 2);
@@ -418,7 +424,7 @@ void Runtime::sprite_draw(uint32_t layer, int x, int y, int sprite)
 void Runtime::tilemap_clear_rect(uint32_t layer, int x, int y, int w, int h)
 {
     sprites_ensure();
-    if (layer == 0x1002000)
+    if (layer == 0x1002000 || layer == 0x1004000)
         cardLatchFlush();
     pc_cells_clear(layer, x, y, w, h);
     if (layer == kTileRam)

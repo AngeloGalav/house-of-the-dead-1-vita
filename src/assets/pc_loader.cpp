@@ -365,11 +365,13 @@ struct RawObject { uint32_t id; std::vector<RawPoly> polys; };
 // offsets, u32 0; entrySize 12), creature files 8-byte ones (u16 id, 0xFFFF, u32 header offset). Same mesh headers and
 // polygon groups (§9).
 // want: object IDs to read (null = all). Textured polygons' page numbers are added to pages.
+// data: the file's bytes, already read; allPages: the page numbers of the objects not wanted too
 bool readRbhObjects(const std::string& path, size_t entrySize, const std::set<uint32_t>* want, std::vector<RawObject>& objects,
-                    std::set<uint16_t>& pages, std::string& err)
+                    std::set<uint16_t>& pages, std::string& err, const std::vector<uint8_t>* data = nullptr, bool allPages = false)
 {
-    std::vector<uint8_t> d;
-    if (!pcfs::readFile(path, d, &err)) return false;
+    std::vector<uint8_t> own;
+    if (!data && !pcfs::readFile(path, own, &err)) return false;
+    const std::vector<uint8_t>& d = data ? *data : own;
     if (d.size() < 12 || std::memcmp(d.data(), "PIFF", 4) != 0 || std::memcmp(d.data() + 8, "RBHF", 4) != 0) {
         err = path + ": not an RBHF file";
         return false;
@@ -401,7 +403,8 @@ bool readRbhObjects(const std::string& path, size_t entrySize, const std::set<ui
         entries.push_back(std::move(e));
     }
     for (const auto& [id, headers] : entries) {
-        if (want && !want->count(id)) continue;
+        const bool wanted = !want || want->count(id) != 0;
+        if (!wanted && !allPages) continue;
         RawObject obj{id, {}};
         bool ok = true;
         for (uint32_t off : headers) {
@@ -456,12 +459,92 @@ bool readRbhObjects(const std::string& path, size_t entrySize, const std::set<ui
         if (!ok || obj.polys.empty()) continue;
         for (const RawPoly& p : obj.polys)
             if (p.textured) pages.insert(p.tex);
-        objects.push_back(std::move(obj));
+        if (wanted) objects.push_back(std::move(obj));
     }
     return true;
 }
 
+// an RBH object's polygons as a model; pages: the texture set's page numbers, a layer each
+void makePcModel(const RawObject& o, const std::vector<uint16_t>& pages, Model& m)
+{
+    m.key = o.id;
+    Mesh mesh, blended;   // blended: the alpha-0x7F polygons (Mesh::blend)
+    mesh.textureSet = blended.textureSet = 0;
+    blended.blend = true;
+    // pcpolish (2026-10-16): the head bit 0x80 polygons show OPAQUE in the real PC game. THOTD.EXE queues them with
+    // diffuse alpha 0x7F (0x577870 / 0x577600) under ALPHABLENDENABLE 1, SRCALPHA / INVSRCALPHA, MODULATEALPHA
+    // (render states 0x583820), but the harness captures (pc_look\pcpolish\full t12050 / t13300, the Chariot room's
+    // ceiling lights: 0x111D, 34 alpha quads on page 521 at y 50 over the black void) show the tiles at (242,242,244)
+    // where alpha 0x7F over black gives ours (123,123,127). The PC's textures go through its 8-bit palette (no alpha
+    // channel in the paletted surface; the driver path that drops the vertex alpha not read). Drawn opaque now;
+    // HOTD_PC_HALF_ALPHA=1: the old alpha-0x7F pass. UNVERIFIED (teaser) for the other users of the bit (the hit
+    // sparks 0x39-0x4A, effects 0x6-0x23, world 0x928 / 0xCF5)
+    static const bool halfAlpha = std::getenv("HOTD_PC_HALF_ALPHA") != nullptr;
+    static const char* dumpModel = std::getenv("HOTD_PC_DUMP_MODEL");   // debugging: one model's polygons
+    const bool dump = dumpModel && std::strtoul(dumpModel, nullptr, 16) == o.id;
+    for (const RawPoly& p : o.polys) {
+        if (dump)
+            std::fprintf(stderr, "model %X: nv %d page %u hi %04X col %06X uv %.0f,%.0f %.0f,%.0f %.0f,%.0f %.0f,%.0f\n",
+                         unsigned(o.id), p.nv, unsigned(p.tex), unsigned(p.hi), unsigned(p.color), p.uv[0], p.uv[1],
+                         p.uv[2], p.uv[3], p.uv[4], p.uv[5], p.uv[6], p.uv[7]);
+        Vertex v[4]{};
+        for (int k = 0; k < p.nv; ++k)
+            for (int c = 0; c < 3; ++c) v[k].pos[c] = p.pos[k][c];
+        float e1[3], e2[3], nr[3];
+        for (int c = 0; c < 3; ++c) { e1[c] = v[1].pos[c] - v[0].pos[c]; e2[c] = v[2].pos[c] - v[0].pos[c]; }
+        nr[0] = e1[1] * e2[2] - e1[2] * e2[1];
+        nr[1] = e1[2] * e2[0] - e1[0] * e2[2];
+        nr[2] = e1[0] * e2[1] - e1[1] * e2[0];
+        float len = std::sqrt(nr[0] * nr[0] + nr[1] * nr[1] + nr[2] * nr[2]);
+        uint16_t layer = 0;
+        for (size_t i = 0; i < pages.size(); ++i)
+            if (pages[i] == p.tex) layer = uint16_t(i);
+        for (int k = 0; k < p.nv; ++k) {
+            for (int c = 0; c < 3; ++c) v[k].normal[c] = len > 0 ? nr[c] / len : 0.0f;
+            v[k].rect[2] = v[k].rect[3] = kPage;
+            v[k].layer = layer;
+            // THOTD.EXE's polygon dispatcher (0x578BB0): head bit 25 = double-sided, else the back-face test
+            // 0x578F60; bit 23 = alpha 0x7F instead of 0xFF (0x577870 / 0x577CA0)
+            v[k].flags = uint16_t((p.textured ? kTextured : 0) | ((p.hi & 0x200) ? kDoubleSided : 0) |
+                                  ((p.hi & 0x80) && halfAlpha ? kHalfAlpha : 0));
+            if (p.textured) {
+                v[k].uv[0] = p.uv[2 * k];
+                v[k].uv[1] = p.uv[2 * k + 1];
+            }
+            // untextured: the mesh's colour table entry (0x577CA0: D3DTLVERTEX diffuse = alpha << 24 | 0xRRGGBB)
+            v[k].color[0] = uint8_t(p.color >> 16);
+            v[k].color[1] = uint8_t(p.color >> 8);
+            v[k].color[2] = uint8_t(p.color);
+            v[k].color[3] = 255;
+        }
+        const int tri[2][3] = {{0, 1, 2}, {0, 2, 3}};
+        for (int t = 0; t < (p.nv == 4 ? 2 : 1); ++t)
+            for (int k = 0; k < 3; ++k) ((p.hi & 0x80) && halfAlpha ? blended : mesh).vertices.push_back(v[tri[t][k]]);
+    }
+    m.meshes.push_back(std::move(mesh));
+    if (!blended.vertices.empty()) m.meshes.push_back(std::move(blended));
+    m.computeBounds();
+}
+
 } // namespace
+
+bool PcSource::buildModel(const StageData& stage, uint32_t id, Model& model)
+{
+    if (!available_ || stage.textureSets.empty()) return false;
+    static const char* const kFiles[2] = {"CREAT1.RBH", "CREAT2.RBH"};
+    const std::set<uint32_t> want{id};
+    for (int i = 0; i < 2; ++i) {
+        const std::string path = pcPath(cfg_.installDir, std::string("ART/STAGE1/CREATURE/") + kFiles[i]);
+        std::string err;
+        if (creat_[i].empty() && !pcfs::readFile(path, creat_[i], &err)) continue;
+        std::vector<RawObject> found;
+        std::set<uint16_t> pages;
+        if (!readRbhObjects(path, 8, &want, found, pages, err, &creat_[i]) || found.empty()) continue;
+        makePcModel(found.front(), stage.textureSets[0].pageIds, model);
+        return model.triangleCount() > 0;
+    }
+    return false;
+}
 
 std::unique_ptr<StageData> PcSource::loadStage(int stage, std::string& err)
 {
@@ -477,14 +560,21 @@ std::unique_ptr<StageData> PcSource::loadStage(int stage, std::string& err)
 
     std::vector<RawObject> world, extra;
     std::set<uint16_t> pageSet;
-    if (!readRbhObjects(pcPath(cfg_.installDir, "ART/STAGE" + n + "/WORLD/WORLD" + n + ".RBH"), 12, nullptr, world, pageSet, err))
+    std::set<uint32_t> asked;   // (modelsOnly: of the world too only what was asked for)
+    if (auto r = requested_.find(stage); modelsOnly && r != requested_.end()) asked.insert(r->second.begin(), r->second.end());
+    if (!readRbhObjects(pcPath(cfg_.installDir, "ART/STAGE" + n + "/WORLD/WORLD" + n + ".RBH"), 12, modelsOnly ? &asked : nullptr, world, pageSet, err))
         return nullptr;
     // requested extra models (creature parts): CREAT1.RBH and CREAT2.RBH use the same object IDs as the arcade
+#ifdef __vita__
+    const bool kEveryPage = !modelsOnly;   // (the models made later, buildModel)
+#else
+    constexpr bool kEveryPage = false;
+#endif
     auto req = requested_.find(stage);
     if (req != requested_.end() && !req->second.empty()) {
         std::set<uint32_t> want(req->second.begin(), req->second.end());
         for (const char* f : {"CREAT1.RBH", "CREAT2.RBH"})
-            if (!readRbhObjects(pcPath(cfg_.installDir, std::string("ART/STAGE1/CREATURE/") + f), 8, &want, extra, pageSet, err)) return nullptr;
+            if (!readRbhObjects(pcPath(cfg_.installDir, std::string("ART/STAGE1/CREATURE/") + f), 8, &want, extra, pageSet, err, nullptr, kEveryPage)) return nullptr;
     }
 
     // one texture set: the BIGGER.VMC pages these models use (world pages 512+, creature pages below)
@@ -606,66 +696,7 @@ std::unique_ptr<StageData> PcSource::loadStage(int stage, std::string& err)
     if (ts.layers.empty()) ts.layers.push_back(std::vector<uint8_t>(size_t(kPage) * kPage * 4, 255));
     out->textureSets.push_back(std::move(ts));
 
-    auto build = [&](const RawObject& o) {
-        Model& m = out->models[o.id];
-        m.key = o.id;
-        Mesh mesh, blended;   // blended: the alpha-0x7F polygons (Mesh::blend)
-        mesh.textureSet = blended.textureSet = 0;
-        blended.blend = true;
-        // pcpolish (2026-10-16): the head bit 0x80 polygons show OPAQUE in the real PC game. THOTD.EXE queues them with
-        // diffuse alpha 0x7F (0x577870 / 0x577600) under ALPHABLENDENABLE 1, SRCALPHA / INVSRCALPHA, MODULATEALPHA
-        // (render states 0x583820), but the harness captures (pc_look\pcpolish\full t12050 / t13300, the Chariot room's
-        // ceiling lights: 0x111D, 34 alpha quads on page 521 at y 50 over the black void) show the tiles at (242,242,244)
-        // where alpha 0x7F over black gives ours (123,123,127). The PC's textures go through its 8-bit palette (no alpha
-        // channel in the paletted surface; the driver path that drops the vertex alpha not read). Drawn opaque now;
-        // HOTD_PC_HALF_ALPHA=1: the old alpha-0x7F pass. UNVERIFIED (teaser) for the other users of the bit (the hit
-        // sparks 0x39-0x4A, effects 0x6-0x23, world 0x928 / 0xCF5)
-        static const bool halfAlpha = std::getenv("HOTD_PC_HALF_ALPHA") != nullptr;
-        static const char* dumpModel = std::getenv("HOTD_PC_DUMP_MODEL");   // debugging: one model's polygons
-        const bool dump = dumpModel && std::strtoul(dumpModel, nullptr, 16) == o.id;
-        for (const RawPoly& p : o.polys) {
-            if (dump)
-                std::fprintf(stderr, "model %X: nv %d page %u hi %04X col %06X uv %.0f,%.0f %.0f,%.0f %.0f,%.0f %.0f,%.0f\n",
-                             unsigned(o.id), p.nv, unsigned(p.tex), unsigned(p.hi), unsigned(p.color), p.uv[0], p.uv[1],
-                             p.uv[2], p.uv[3], p.uv[4], p.uv[5], p.uv[6], p.uv[7]);
-            Vertex v[4]{};
-            for (int k = 0; k < p.nv; ++k)
-                for (int c = 0; c < 3; ++c) v[k].pos[c] = p.pos[k][c];
-            float e1[3], e2[3], nr[3];
-            for (int c = 0; c < 3; ++c) { e1[c] = v[1].pos[c] - v[0].pos[c]; e2[c] = v[2].pos[c] - v[0].pos[c]; }
-            nr[0] = e1[1] * e2[2] - e1[2] * e2[1];
-            nr[1] = e1[2] * e2[0] - e1[0] * e2[2];
-            nr[2] = e1[0] * e2[1] - e1[1] * e2[0];
-            float len = std::sqrt(nr[0] * nr[0] + nr[1] * nr[1] + nr[2] * nr[2]);
-            uint16_t layer = 0;
-            for (size_t i = 0; i < pages.size(); ++i)
-                if (pages[i] == p.tex) layer = uint16_t(i);
-            for (int k = 0; k < p.nv; ++k) {
-                for (int c = 0; c < 3; ++c) v[k].normal[c] = len > 0 ? nr[c] / len : 0.0f;
-                v[k].rect[2] = v[k].rect[3] = kPage;
-                v[k].layer = layer;
-                // THOTD.EXE's polygon dispatcher (0x578BB0): head bit 25 = double-sided, else the back-face test
-                // 0x578F60; bit 23 = alpha 0x7F instead of 0xFF (0x577870 / 0x577CA0)
-                v[k].flags = uint16_t((p.textured ? kTextured : 0) | ((p.hi & 0x200) ? kDoubleSided : 0) |
-                                      ((p.hi & 0x80) && halfAlpha ? kHalfAlpha : 0));
-                if (p.textured) {
-                    v[k].uv[0] = p.uv[2 * k];
-                    v[k].uv[1] = p.uv[2 * k + 1];
-                }
-                // untextured: the mesh's colour table entry (0x577CA0: D3DTLVERTEX diffuse = alpha << 24 | 0xRRGGBB)
-                v[k].color[0] = uint8_t(p.color >> 16);
-                v[k].color[1] = uint8_t(p.color >> 8);
-                v[k].color[2] = uint8_t(p.color);
-                v[k].color[3] = 255;
-            }
-            const int tri[2][3] = {{0, 1, 2}, {0, 2, 3}};
-            for (int t = 0; t < (p.nv == 4 ? 2 : 1); ++t)
-                for (int k = 0; k < 3; ++k) ((p.hi & 0x80) && halfAlpha ? blended : mesh).vertices.push_back(v[tri[t][k]]);
-        }
-        m.meshes.push_back(std::move(mesh));
-        if (!blended.vertices.empty()) m.meshes.push_back(std::move(blended));
-        m.computeBounds();
-    };
+    auto build = [&](const RawObject& o) { makePcModel(o, pages, out->models[o.id]); };
     for (const RawObject& o : world) {
         build(o);
         out->placements.push_back({canonicalId(o.id), o.id, {0, 0, 0}});

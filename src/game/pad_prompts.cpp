@@ -35,6 +35,7 @@ const struct { int style; const char* key; const char* name; } kStyles[] = {
     {kPsSteamController, "steamcontroller", "Steam Controller"},
     {kPsSteamDeck, "steamdeck", "Steam Deck"},
     {kPsXboxSeries, "xboxseries", "Xbox Series X|S"},
+    {kPsVita, "vita", "PS Vita"},
     {kPsGeneric, "generic", "Generic"},
     {SDL_GAMEPAD_TYPE_STANDARD, "standard", "Standard (Xbox names)"},
 };
@@ -66,6 +67,7 @@ int padStyleFrom(SDL_GamepadType type, uint16_t vendor, uint16_t product, const 
         default: break;
         }
     }
+    if (has(name, "PSVita") || has(name, "PS Vita")) return kPsVita;   // (SDL's Vita driver: "PSVita Controller", a plain pad)
     // SDL's Wii driver names them (its type: STANDARD); the Wii U Pro shares the Wii Remote Plus's id
     if (has(name, "Wii U Pro") || has(name, "Classic Controller")) return kPsWiiUPro;
     if (has(name, "Wii Remote")) return kPsWiiRemote;
@@ -98,6 +100,7 @@ int promptFamily(int style)
 {
     switch (style) {
     case SDL_GAMEPAD_TYPE_PS3: case SDL_GAMEPAD_TYPE_PS4: case SDL_GAMEPAD_TYPE_PS5: case kPsDualSenseEdge:
+    case kPsVita:
         return kPfPlayStation;
     case SDL_GAMEPAD_TYPE_NINTENDO_SWITCH_PRO: case SDL_GAMEPAD_TYPE_NINTENDO_SWITCH_JOYCON_LEFT:
     case SDL_GAMEPAD_TYPE_NINTENDO_SWITCH_JOYCON_RIGHT: case SDL_GAMEPAD_TYPE_NINTENDO_SWITCH_JOYCON_PAIR:
@@ -297,7 +300,7 @@ static std::string xeluIconRaw(int style, int in)
 
 std::string padIcon(int pack, int style, int in)
 {
-    if (in < 0 || in >= 21)
+    if (in < 0 || in >= 21 || style == kPsVita)
         return {};
     const std::string r = pack == kPackXelu ? xeluIconRaw(style, in) : kenneyIconRaw(style, in);
     return r.empty() ? r : (pack == kPackXelu ? "xelu/" : "kenney/") + r;

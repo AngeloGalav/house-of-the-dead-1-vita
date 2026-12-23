@@ -14,6 +14,8 @@
 #include <malloc.h>
 #include <psp2/kernel/threadmgr.h>
 extern "C" int _newlib_heap_size_user;   // (util/vita_app.cpp)
+extern "C" void* __real_malloc(size_t n);
+namespace hotd::vita { extern bool (*giveBackMemory)(); }   // (util/vita_app.cpp: asked when an allocation fails)
 #endif
 #include <unordered_map>
 #include <fstream>
@@ -112,6 +114,9 @@ public:
     static constexpr size_t kPage = 32 * 1024, kSlots = 128;
     explicit PagedRom(const std::string& path) : path_(path), f_(std::fopen(path.c_str(), "rb"))
     {
+#ifdef __vita__
+        if (f_) std::setvbuf(f_, nullptr, _IONBF, 0);   // (its pages are its buffer: read straight into them)
+#endif
         if (f_ && std::fseek(f_, 0, SEEK_END) == 0) {
             const long n = std::ftell(f_);
             size_ = n > 0 ? size_t(n) : 0;
@@ -135,6 +140,15 @@ public:
         std::lock_guard<std::mutex> lock(mutex_);
         std::free(whole_);
         whole_ = p;
+    }
+    // the same for an allocation that failed, on any thread, maybe inside a read here: false when the lock is taken
+    bool tryDropWhole()
+    {
+        std::unique_lock<std::mutex> lock(mutex_, std::try_to_lock);
+        if (!lock.owns_lock() || !whole_) return false;
+        std::free(whole_);
+        whole_ = nullptr;
+        return true;
     }
     const std::string& path() const { return path_; }
     void read(size_t off, void* dst, size_t n)
@@ -206,6 +220,18 @@ size_t RomBytes::size() const { return vec ? vec->size() : paged ? paged->size()
 void RomBytes::read(size_t off, void* dst, size_t n) const
 {
     if (paged) {
+#ifdef __vita__
+        // vita: a few words at a time, each with the paged file's lock, was most of a stage's loading: through a piece
+        // of it kept here (the ROM never changes; an object of this class is one function's, one thread's)
+        if (n <= sizeof win_ / 4) {
+            if (off < winAt_ || off + n > winAt_ + sizeof win_) {
+                winAt_ = off & ~size_t(63);
+                paged->read(winAt_, win_, sizeof win_);
+            }
+            std::memcpy(dst, win_ + (off - winAt_), n);
+            return;
+        }
+#endif
         paged->read(off, dst, n);
         return;
     }
@@ -232,8 +258,22 @@ void dropWhole()
     gWhole.clear();
 }
 
+// the heap is short: what is held here goes back to it, and what is being read is given up (the files are read in pages
+// from then on). No waiting: this may run inside this file's own locks
+bool giveBackWhole()
+{
+    std::unique_lock<std::mutex> lock(gWholeMutex, std::try_to_lock);
+    if (!lock.owns_lock()) return false;
+    ++gWholeGen;
+    bool any = false;
+    for (const std::weak_ptr<PagedRom>& w : gWhole)
+        if (auto r = w.lock()) any = r->tryDropWhole() || any;
+    return any;
+}
+
 void readWhole(std::vector<std::shared_ptr<PagedRom>> roms)
 {
+    hotd::vita::giveBackMemory = giveBackWhole;
     uint32_t gen;
     {
         std::lock_guard<std::mutex> lock(gWholeMutex);
@@ -244,7 +284,13 @@ void readWhole(std::vector<std::shared_ptr<PagedRom>> roms)
         for (std::shared_ptr<PagedRom>& r : roms) {
             constexpr size_t kLeave = 30u << 20, kChunk = 128u << 10;   // (kLeave: the heap's room left to the game)
             const size_t n = r->size(), used = size_t(mallinfo().uordblks);
-            uint8_t* p = used + n + kLeave <= size_t(_newlib_heap_size_user) ? static_cast<uint8_t*>(std::malloc(n)) : nullptr;
+            uint8_t* p = used + n + kLeave <= size_t(_newlib_heap_size_user) ? static_cast<uint8_t*>(__real_malloc(n)) : nullptr;
+            // (free in total is not free in one piece: the game must still find some large ones, a music file is ~5 MB)
+            if (p) {
+                void* big = __real_malloc(12u << 20);
+                if (!big) std::free(p), p = nullptr;
+                std::free(big);
+            }
             if (!p) {
                 SDL_Log("vita: %s stays on the card (%u MB of the heap in use)", r->path().c_str(), unsigned(used >> 20));
                 continue;
@@ -412,6 +458,10 @@ std::vector<std::string> ArcadeSource::romStageTags(int stage) const
     // 1's sets, so the chapter's own order is unchanged
     if (stage == 0)
         order.push_back(2);
+    // vita: Chapter 4's world is not loaded for the prologue's last scene (util/vita_app.cpp HOTD_NO_EXTRA_STAGE): its
+    // people (Dr. Curien) are drawn from Chapter 1's stage and were in its first set, another area's pictures
+    if (stage == 0 && std::getenv("HOTD_NO_EXTRA_STAGE") && std::find(order.begin(), order.end(), 12) == order.end())
+        order.push_back(12);
     // title-2: area 12 is the prologue's last scene (kind107 in Chapter 4's world, kind108 slot 3), in no chapter's
     // list: last in Chapter 4's sets (the attract loads that stage for the scene, GameView::ensureExtra)
     if (stage == 3 && std::find(order.begin(), order.end(), 12) == order.end())
@@ -575,7 +625,8 @@ bool ArcadeSource::loadTextureSet(int stage, int setIndex, const std::string& ta
 {
     // "<texture source>/<color tag>" or one tag for both. Texture source: "rom:<area block 1-12>" (rebuilt from the ROM,
     // docs/formats.md §17) or a MAME dump tag (<tag>_texram.bin).
-    std::vector<uint8_t> texram, pal, xlat;
+    std::vector<uint8_t>& texram = texramWork_;
+    std::vector<uint8_t> pal, xlat;
     const size_t slash = tag.find('/');
     const std::string texTag = tag.substr(0, slash), colorTag = slash == std::string::npos ? tag : tag.substr(slash + 1);
     std::string base = cfg_.dumpsDir + "/" + texTag, colors = cfg_.dumpsDir + "/" + colorTag;
@@ -697,6 +748,14 @@ std::unique_ptr<StageData> ArcadeSource::loadStage(int stage, std::string& err)
 #endif
     if (stage < 0 || stage >= 4) { err = "arcade: no placement table for stage " + std::to_string(stage); return nullptr; }
     if (!loadRegions(err)) return nullptr;
+    // (vita: asked for once and first, not anew for each of ~12 sets: after a game 4 MB in one piece was not to be had)
+    struct Work {
+        std::vector<uint8_t>& v;
+        ~Work() { std::vector<uint8_t>().swap(v); }
+    };
+    std::vector<uint8_t>().swap(texramWork_);
+    texramWork_.reserve(0x400000);
+    std::unique_ptr<Work> work(new Work{texramWork_});   // (given back at the end, also when the memory runs out)
     for (int s = 0; s < 4; ++s)
         if (stageTags_[s].empty()) stageTags_[s] = romStageTags(s);
 
@@ -766,6 +825,8 @@ std::unique_ptr<StageData> ArcadeSource::loadStage(int stage, std::string& err)
                 }
     }
 
+    work.reset();   // (the models come next: the piece is theirs)
+
     // draw zones (with them, the zone decides between alternate states, so none is dropped below)
     const size_t zl = rd32((*maincpu_), kZoneListPtrs + 4 * size_t(stage));
     for (int z = 0; z < kMaxZones && zl + size_t(z + 1) * kZoneListSize <= (*maincpu_).size(); ++z) {
@@ -798,7 +859,7 @@ std::unique_ptr<StageData> ArcadeSource::loadStage(int stage, std::string& err)
         // sky models can also be in the placement table (e.g. 0x14B9 in Chapter 2); the game only draws them around the camera
         for (const auto& [set, list] : skies_[stage])
             for (const StageData::Sky& sky : list) alternate |= pl.id == sky.modelKey;
-        if (!alternate) out->placements.push_back(pl);
+        if (!alternate && !modelsOnly) out->placements.push_back(pl);
     }
 
     const RomBytes polys = polygonBytes();
@@ -807,6 +868,7 @@ std::unique_ptr<StageData> ArcadeSource::loadStage(int stage, std::string& err)
     std::vector<uint32_t> keys;
     for (const Placement& pl : out->placements) keys.push_back(pl.modelKey);
     if (auto req = requested_.find(stage); req != requested_.end()) keys.insert(keys.end(), req->second.begin(), req->second.end());
+    if (modelsOnly) skies_[stage].clear();
     for (const auto& [set, list] : skies_[stage])
         for (const StageData::Sky& sky : list) keys.push_back(sky.modelKey);
     for (uint32_t key : keys) {
@@ -1067,6 +1129,9 @@ void ArcadeSource::buildMeshes(int stage, const RomBytes& poly, size_t addr, uin
                     v[i].pos[0] = pv[i].x; v[i].pos[1] = pv[i].y; v[i].pos[2] = pv[i].z;
                     v[i].uv[0] = uvw[2 * i + 1] / 8.0f;   // texture point: v, u per vertex, 13.3 fixed point
                     v[i].uv[1] = uvw[2 * i] / 8.0f;
+#ifdef __vita__
+                    v[i].plane = base.normal[0] * pv[0].x + base.normal[1] * pv[0].y + base.normal[2] * pv[0].z;
+#endif
                 }
                 // a polygon showing (part of) its texture once, not repeated: at its edges the bilinear filter would blend
                 // in the texels of the texture's other side (Chapter 2: the moon quad 0x14AC's top edge took the moon's

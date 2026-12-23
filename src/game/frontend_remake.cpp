@@ -281,12 +281,17 @@ void Frontend::remakeBegin(int screen, const std::string& key)
     root_->draw = &Frontend::drawRPanel;
     root_->flags |= 0x100;
     rHelp_[0] = cw_ / 2, rHelp_[1] = 458, rHelp_[2] = cw_ - 300;
+    if (vitaUi()) rHelp_[0] = 275, rHelp_[1] = 448, rHelp_[2] = 500;   // (beside the buttons' row)
 }
 
 // the main menu: the logo at the top centre, the panel under it with the items as strips (the same items, actions,
 // helps and Escape item as the Classic style's)
 void Frontend::remakeMainMenu()
 {
+    if (vitaUi()) {
+        vitaMainMenu();
+        return;
+    }
     const int grp = mainGroup_;   // (GitHub #44: More Modes / Extras open with SKIDMARX on too)
     remakeBegin(1, "main" + std::to_string(grp) + (debugItems_ && grp == 0 ? "d" : ""));
     idleReset_ = true;   // 0x421119: the idle timer starts with the screen
@@ -485,7 +490,8 @@ void Frontend::remakeSettings(const std::string& title, std::vector<Extra>* rows
     rebuild_ = [this, title, rows, current, back]() { remakeSettings(title, rows, current, back); };
     root_->user = 1;
     // (the panel leaves the prompts' column free at the right where the screen is wide enough)
-    const int pw = std::clamp(std::min(int(float(cw_) * 0.78f), cw_ - 216), 520, 900), px = (cw_ - pw) / 2;
+    const bool vita = vitaUi();   // (frontend_vita.cpp: the whole screen, larger rows)
+    const int pw = vita ? cw_ - 64 : std::clamp(std::min(int(float(cw_) * 0.78f), cw_ - 216), 520, 900), px = (cw_ - pw) / 2;
     // (blood2, user 2026-10-21 "the text in the settings is a bit too small": the rows' text 15 units (was 11; about
     // 2.4 % of the height for its small capitals), the tabs 14 / 17, the help 11; the tabs and the panel moved up and
     // the panel taller so 12 rows of 26 still fit)
@@ -494,8 +500,8 @@ void Frontend::remakeSettings(const std::string& title, std::vector<Extra>* rows
     int labelW = 0;
     for (const char* l : {"Right", "Left", "Back", "Accept"})
         labelW = std::max(labelW, int(std::ceil(rTextWidth(l, 12.0f))));
-    const bool narrow = cw_ - kPromptMargin - (labelW + int(kPromptGap + kPromptCapW) + 2) < px + pw + 6;
-    const int tabY = 38, py = 74, ph = narrow ? 362 : 396;
+    const bool narrow = !vita && cw_ - kPromptMargin - (labelW + int(kPromptGap + kPromptCapW) + 2) < px + pw + 6;
+    const int tabY = vita ? 18 : 38, py = vita ? 54 : 74, ph = vita ? 348 : narrow ? 362 : 396;
     rPanel_[0] = px, rPanel_[1] = py, rPanel_[2] = pw, rPanel_[3] = ph;
     // the tabs: "Game" + the categories (a page without the strip: its title on one raised tab)
     std::vector<std::string> names;
@@ -534,11 +540,11 @@ void Frontend::remakeSettings(const std::string& title, std::vector<Extra>* rows
     // a strip of kPrvRows rows' height under its rows for them (above the help line); fewer rows shown, nothing covered
     bool anyPreview = false;
     for (const Extra& e : *rows)
-        anyPreview = anyPreview || (e.preview && e.choices.size() >= 2);
+        anyPreview = anyPreview || (!vita && e.preview && e.choices.size() >= 2);
     constexpr int kPrvRows = 4;
     const bool pagePreview = anyPreview;
     anyPreview = anyPreview && rPrvFocus_;   // (v1.3.1: the strip only while such a row has the focus)
-    const int rowTop = py + 12, rowH = 26, fullRows = narrow ? 11 : 12, maxRows = fullRows - (anyPreview ? kPrvRows : 0);
+    const int rowTop = py + 12, rowH = vita ? 36 : 26, fullRows = vita ? 9 : narrow ? 11 : 12, maxRows = fullRows - (anyPreview ? kPrvRows : 0);
     const int n = int(rows->size());
     remakeScroll_ = std::clamp(remakeScroll_, 0, std::max(0, n - maxRows));
     const int shown = std::min(n - remakeScroll_, maxRows);
@@ -581,7 +587,7 @@ void Frontend::remakeSettings(const std::string& title, std::vector<Extra>* rows
             rPreviewRows_ = rows;
         }
         if (e.swatch && on) {   // menufb: the colour square left of the value
-            const int vw = int(std::ceil(rTextWidth(w->value, 15.0f)));
+            const int vw = int(std::ceil(rTextWidth(w->value, vita ? 19.0f : 15.0f)));
             int sx = px + pw - 22 - 6 - 18 - vw - 12 - 30;
             if (lang::rtl())
                 sx = 2 * (px + 22) + (pw - 44) - sx - 30;
@@ -596,7 +602,7 @@ void Frontend::remakeSettings(const std::string& title, std::vector<Extra>* rows
         }
         // menufb: a value bar (the volumes, the blood colour's red / green / blue) left of the value
         if (e.barGet && on && !dd) {
-            const int vw = int(std::ceil(std::max(rTextWidth(w->value, 15.0f), rTextWidth("100%", 15.0f)))), bw2 = std::min(170, pw / 4);
+            const int vw = int(std::ceil(std::max(rTextWidth(w->value, vita ? 19.0f : 15.0f), rTextWidth("100%", vita ? 19.0f : 15.0f)))), bw2 = std::min(170, pw / 4);
             int bx = px + pw - 22 - 6 - 18 - vw - 16 - bw2;
             if (lang::rtl())
                 bx = 2 * (px + 22) + (pw - 44) - bx - bw2;
@@ -725,6 +731,7 @@ void Frontend::remakeSettings(const std::string& title, std::vector<Extra>* rows
             rangeWidgets(root_, px + 22, top, pw - 44, bottom - top);
     }
     rHelp_[0] = px + (pw - 110) / 2, rHelp_[1] = rowTop + fullRows * rowH + 17, rHelp_[2] = pw - 150;
+    if (vita) rHelp_[0] = cw_ / 2, rHelp_[1] = 414, rHelp_[2] = cw_ - 90;
     remakePrompts(root_, current >= 0, dd ? std::function<void()>([this]() { ddClose(); }) : back);
     // remakefix: the dropdown (over everything): under its row's value (above it when there is no room below), the
     // values on a small dark torn panel, the current one marked; picking one steps the row's click to it
@@ -737,14 +744,14 @@ void Frontend::remakeSettings(const std::string& title, std::vector<Extra>* rows
         // optui: a crosshair row's values drawn as their icons (taller items); a long list shows up to 10 (7 with icons)
         // values and scrolls (Up / Down past its ends, the wheel, its arrows), its first one ddScroll_
         const bool icons = bool(e.art);
-        const int itemH = icons ? 28 : 20, m = 5, nItems = int(ch.size());
+        const int itemH = vita ? 30 : icons ? 28 : 20, m = 5, nItems = int(ch.size());
         float tw = 0;
         for (const std::string& c : ch)
-            tw = std::max(tw, rTextWidth(c, 13.0f));
+            tw = std::max(tw, rTextWidth(c, vita ? 17.0f : 13.0f));
         const int rx = px + 22, ry = rowTop + r * rowH, rw = pw - 44;
         const int lw0 = std::max(150, int(std::ceil(tw)) + 46 + (icons ? 30 : 0));
         const int below = kHeight - 6 - (ry + rowH), above = ry - 2 - 6;
-        int vis = std::min(nItems, icons ? 7 : 10);
+        int vis = std::min(nItems, vita || icons ? 7 : 10);
         auto heightOf = [&](int v) { return v * itemH + 2 * m + (v < nItems ? 24 : 0); };   // (the arrows' room)
         while (vis > 3 && heightOf(vis) > std::max(below, above))
             --vis;
@@ -891,6 +898,10 @@ void Frontend::ddClose()
 // Right (E / RB); the mouse can click Back, Left and Right
 void Frontend::remakePrompts(Widget* root, bool tabsKeys, std::function<void()> back)
 {
+    if (vitaUi()) {
+        vitaPrompts(root, tabsKeys, std::move(back));
+        return;
+    }
     struct P { const char* label; const char* key; const char* pad; std::function<void()> act; int tag; };
     std::vector<P> ps;
     if (tabsKeys) {
@@ -1714,32 +1725,54 @@ void Frontend::loadBloodArt()
             }
     };
     if (!regionsDir_.empty()) {
-        auto readAll = [](const std::string& p) {
-            std::vector<uint8_t> v;
-            if (std::FILE* f = std::fopen(p.c_str(), "rb")) {
+        // (vita: the two files' needed parts only: main_data whole, 32 MB, did not fit after a game: Boss Mode's page ended
+        // the program there)
+        struct Part {
+            std::FILE* f = nullptr;
+            size_t size = 0;
+            const size_t kPage = 0x10000;
+            std::map<size_t, std::vector<uint8_t>> pages;
+            std::vector<std::vector<uint8_t>> across;   // (pieces over a page's end)
+            explicit Part(const std::string& p) : f(std::fopen(p.c_str(), "rb"))
+            {
+                if (!f) return;
                 std::fseek(f, 0, SEEK_END);
                 const long n = std::ftell(f);
-                std::fseek(f, 0, SEEK_SET);
-                v.resize(n > 0 ? size_t(n) : 0);
-                if (std::fread(v.data(), 1, v.size(), f) != v.size()) v.clear();
-                std::fclose(f);
+                size = n > 0 ? size_t(n) : 0;
             }
-            return v;
+            Part(const Part&) = delete;
+            ~Part() { if (f) std::fclose(f); }
+            const uint8_t* read(std::vector<uint8_t>& v, size_t o, size_t n)
+            {
+                v.resize(n);
+                if (std::fseek(f, long(o), SEEK_SET) != 0 || std::fread(v.data(), 1, n, f) != n) std::fill(v.begin(), v.end(), uint8_t(0));
+                return v.data();
+            }
+            const uint8_t* at(size_t o, size_t n)
+            {
+                if (!f || o + n > size) return nullptr;
+                const size_t pg = o / kPage;
+                if ((o + n - 1) / kPage != pg) {
+                    across.emplace_back();
+                    return read(across.back(), o, n);
+                }
+                std::vector<uint8_t>& v = pages[pg];
+                if (v.empty()) read(v, pg * kPage, std::min(kPage, size - pg * kPage));
+                return v.data() + (o - pg * kPage);
+            }
         };
-        const std::vector<uint8_t> rom = readAll(regionsDir_ + "/maincpu.bin"), data = readAll(regionsDir_ + "/main_data.bin");
+        Part rom(regionsDir_ + "/maincpu.bin"), data(regionsDir_ + "/main_data.bin");
         // an address -> the byte there (0: none): the program ROM below 0x200000, main_data at 0x2000000 / 0x6000000
         auto at = [&](uint32_t a, size_t n) -> const uint8_t* {
-            const std::vector<uint8_t>* b = nullptr;
-            size_t o = 0;
-            if (a < 0x200000) b = &rom, o = a;
-            else if (a >= 0x2000000 && a < 0x4000000) b = &data, o = a - 0x2000000;
-            else if (a >= 0x6000000 && a < 0x7000000) b = &data, o = a - 0x5000000;
-            return b && o + n <= b->size() ? b->data() + o : nullptr;
+            if (a < 0x200000) return rom.at(a, n);
+            if (a >= 0x2000000 && a < 0x4000000) return data.at(a - 0x2000000, n);
+            if (a >= 0x6000000 && a < 0x7000000) return data.at(a - 0x5000000, n);
+            return nullptr;
         };
         auto u32 = [&](uint32_t a) { const uint8_t* p = at(a, 4); return p ? uint32_t(p[0]) | uint32_t(p[1]) << 8 | uint32_t(p[2]) << 16 | uint32_t(p[3]) << 24 : 0u; };
         auto u16 = [&](uint32_t a) { const uint8_t* p = at(a, 2); return p ? uint16_t(p[0] | p[1] << 8) : uint16_t(0); };
         int got = 0;
-        for (int k = 0; k < 6 && rom.size() >= 0x100000; ++k) {
+        for (int k = 0; k < 6 && rom.size >= 0x100000; ++k) {
             const uint32_t sheet = 0xA6590 + uint32_t(0x28 + k) * 12;
             const uint32_t t0 = u32(sheet), p0 = u32(sheet + 4), lay = u32(sheet + 8);
             std::map<int, const uint8_t*> tiles;   // tile number -> its 32 bytes
@@ -2169,8 +2202,13 @@ uint32_t Frontend::paperInk(uint32_t c) const
     return l > 105.0f ? scale(c, 105.0f / l) : c;   // (yellow on the cream paper: darkened to read)
 }
 
-void Frontend::setOutputHeight(int h)
+void Frontend::setOutputHeight(int h, int w)
 {
+    if (vitaUi() && w > 0 && wideW_ > 0) {   // vita: a layer's pixel is the screen's (Hud::drawRemake puts it on whole ones)
+        ps_ = std::min(float(h) / float(kHeight), float(w) / float(wideW_));
+        return;
+    }
+    (void)w;
     // min(h, 1440) lines, in quarter units, at least 2 (the old 960 lines): a change draws the layers again (their keys
     // hold the pixel size)
 #ifdef __vita__
@@ -2437,6 +2475,10 @@ std::vector<uint8_t> Frontend::splatterLayer(int cw, float ps, uint32_t seed, ui
 // ---- the widgets' draws ----
 void Frontend::drawRPanel(Widget& w)
 {
+    if (vitaUi()) {
+        vPanel(w);
+        return;
+    }
     const int* p = rPanel_;
     // the splatter (rSplatter; per width): the left, the right and the top middle, each a tile (the GPU menu: its own
     // layer under this one, Frontend::splatterLayer)
@@ -2481,6 +2523,10 @@ void Frontend::drawRPanel(Widget& w)
 
 void Frontend::drawRStrip(Widget& w)
 {
+    if (vitaUi()) {
+        vStrip(w);
+        return;
+    }
     int x, y, ww, hh;
     absRect(w, x, y, ww, hh);
     const bool lit = (w.flags & 0x40000) != 0;
@@ -2534,6 +2580,10 @@ void Frontend::drawRStrip(Widget& w)
 
 void Frontend::drawRTab(Widget& w)
 {
+    if (vitaUi()) {
+        vTab(w);
+        return;
+    }
     int x, y, ww, hh;
     absRect(w, x, y, ww, hh);
     const bool cur = w.user == 1, lit = (w.flags & 0x40000) != 0;
@@ -2549,6 +2599,10 @@ void Frontend::drawRTab(Widget& w)
 
 void Frontend::drawRRow(Widget& w)
 {
+    if (vitaUi()) {
+        vRow(w);
+        return;
+    }
     int x, y, ww, hh;
     absRect(w, x, y, ww, hh);
     const bool lit = (w.flags & 0x40000) != 0, grey = w.user == 1;
@@ -2613,6 +2667,10 @@ void Frontend::drawRRow(Widget& w)
 
 void Frontend::drawRPrompt(Widget& w)
 {
+    if (vitaUi()) {
+        vPrompt(w);
+        return;
+    }
     int x, y, ww, hh;
     absRect(w, x, y, ww, hh);
     const bool lit = (w.flags & 0x40000) != 0;
@@ -2698,7 +2756,7 @@ void Frontend::drawRDropItem(Widget& w)
             for (int px = int(float(x) * S); px < int(float(x + 3) * S); ++px)
                 rBlend(px, py, tint(0xD0180E), 0.95f);
     }
-    const float th = 13.0f, ty = float(y) + (float(hh) - th) / 2;
+    const float th = vitaUi() ? 17.0f : 13.0f, ty = float(y) + (float(hh) - th) / 2;
     if (cur) {   // (the current value: a small diamond)
         const float cx = float(x + 13), cy = float(y + hh / 2), r = 3.2f;
         for (int py = int((cy - r) * S); py <= int((cy + r) * S); ++py)
@@ -2913,6 +2971,14 @@ bool Frontend::rBackground()
 // a Remake screen's frame, in layers each redrawn only when it changed: the background (bgLine_:
 // the hall's drift), the widgets without the hover (fgStatic_: a new tree, the prompts' keys), the widgets under the
 // hand / focus and the help line over that (fg_), their composite (comp_); then the canvas = comp_ + the hand
+std::vector<Widget*> Frontend::rowsOf(Widget* root)
+{
+    std::vector<Widget*> rows;
+    for (Widget* w = root ? root->child : nullptr; w; w = w->next)
+        if (w->draw == &Frontend::drawRRow) rows.push_back(w);
+    return rows;
+}
+
 void Frontend::remakeRender()
 {
     std::vector<uint8_t>& canvas = *canvas_;
@@ -2941,6 +3007,12 @@ void Frontend::remakeRender()
             collect(w->child);
         }
     };
+    // vita: the settings' rows each a part of its own, kept by what it shows: a scroll puts the ones already drawn (and
+    // sent to the GPU) at their new places and draws only the new one, not the whole list. (Not under an open dropdown:
+    // the parts are over the layer that has it)
+    const bool rowParts = vitaUi() && gpuLayers && remakeKey_.rfind("set|", 0) == 0;
+    if (rowParts)
+        for (Widget* w : rowsOf(root_)) w->live = !ddOpen();
     collect(root_);
     // v1.3.1: a settings row has the focus: the pictures' strip wanted when it is a row with pictures (no row lit, e.g.
     // the frame after a layout, or the hand on empty space: kept as it is)
@@ -3091,28 +3163,39 @@ void Frontend::remakeRender()
             partCache_.clear();
             partCacheBytes_ = 0;
         }
-        auto part = [&](const std::string& key, float x, float y, float w, float h, const std::function<void()>& draw) {
+        auto part = [&](std::string key, float x, float y, float w, float h, const std::function<void()>& draw, bool moves = false) {
             if (!gpuLayers) {
                 draw();
                 return;
             }
-            if (!key.empty())
-                if (const auto it = partCache_.find(key); it != partCache_.end()) {
-                    hov_.push_back(it->second);
-                    return;
-                }
             RemakeLayers::Part t;
             t.x0 = std::max(0, int(x * ps_)), t.y0 = std::max(0, int(y * ps_));
             t.w = std::min(int((x + w) * ps_) + 1, PW) - t.x0, t.h = std::min(int((y + h) * ps_) + 1, PH) - t.y0;
             if (t.w <= 0 || t.h <= 0)
                 return;
+            if (moves)   // (the same picture at another place: cut alike by the screen's edges)
+                key += "|" + std::to_string(t.w) + "x" + std::to_string(t.h);
+            if (!key.empty())
+                if (const auto it = partCache_.find(key); it != partCache_.end()) {
+                    hov_.push_back(it->second);
+                    if (moves) hov_.back().x0 = t.x0, hov_.back().y0 = t.y0;
+                    return;
+                }
             t.rgba.assign(size_t(t.w) * size_t(t.h) * 4, 0);
             canvas_ = &t.rgba, rOffX_ = t.x0, rOffY_ = t.y0, rW_ = t.w, rH_ = t.h;
             draw();
             canvas_ = &canvas, rOffX_ = rOffY_ = 0, rW_ = PW, rH_ = PH;
+#ifdef __vita__
+            constexpr size_t kPartCacheBytes = size_t(12) << 20;
+            if (partCacheBytes_ > kPartCacheBytes * 3 / 4) partCache_.clear(), partCacheBytes_ = 0;
+#else
             constexpr size_t kPartCacheBytes = size_t(64) << 20;
-            if (!key.empty() && partCacheBytes_ + t.rgba.size() <= kPartCacheBytes) {
-                partCacheBytes_ += t.rgba.size();
+#endif
+            t.id = ++partId_;
+            t.px = std::make_shared<const std::vector<uint8_t>>(std::move(t.rgba));
+            t.rgba.clear();
+            if (!key.empty() && partCacheBytes_ + t.px->size() <= kPartCacheBytes) {
+                partCacheBytes_ += t.px->size();
                 partCache_.emplace(key, t);
             }
             hov_.push_back(std::move(t));
@@ -3122,7 +3205,17 @@ void Frontend::remakeRender()
             canvas_ = &fg_;
         }
         stackReset();
-        for (const auto& [w, on] : live)   // menuperf: the live widgets (under the lit ones; room for the text's edge; kept but the
+        for (const auto& [w, on] : live)
+            if (rowParts && w->draw == &Frontend::drawRRow) {   // (no wider than the row: nothing of it falls outside)
+                part("R" + std::string(on ? "+" : "-") + std::to_string(w->w) + "," + std::to_string(w->h) + "," + std::to_string(w->user) + "," +
+                         std::to_string(w->raw) + w->text + "|" + w->value,
+                     float(w->x), float(w->y), float(w->w), float(w->h), [&, w = w, on = on]() {
+                    if (on) w->flags |= 0x40000;
+                    drawW(*w);
+                    w->flags &= ~0x40000u;
+                }, true);
+            }
+        for (const auto& [w, on] : live) if (!rowParts || w->draw != &Frontend::drawRRow)   // menuperf: the live widgets (under the lit ones; room for the text's edge; kept but the
             part(w == jbTime_ || w == jbBar_ ? std::string() :    // time and the bar, which change each second)
                      "L" + std::to_string(reinterpret_cast<uintptr_t>(w)) + (on ? "+" : "-") + std::to_string(w->user) + w->text,
                  float(w->x - 40), float(w->y - 10), float(w->w + 80), float(w->h + 20), [&, w = w, on = on]() {
@@ -3160,9 +3253,9 @@ void Frontend::remakeRender()
             // polish (user 2026-11-03: the Gallery's top hint ran into the layout): at the top of the page (the Gallery,
             // the Cut-scenes) a little smaller, wrapped to its width in as many lines as it needs, downwards
             const bool topLine = rHelp_[1] < 40;
-            const float th = topLine ? 10.0f : 11.0f;   // (blood2: was 9)
+            const float th = vitaUi() ? 13.0f : topLine ? 10.0f : 11.0f;   // (blood2: was 9)
             // lang: the translation, cut into lines by the language's widths (English: as before)
-            const std::string help = T(help_);
+            const std::string help = vitaUi() ? vitaWords(T(help_)) : T(help_);
             const RawText raw(this);
             std::vector<std::string> lines{help};
             if (topLine) {
@@ -3176,7 +3269,7 @@ void Frontend::remakeRender()
                 }
                 return;
             }
-            if (lang::active()) {
+            if (lang::active() || vitaUi()) {
                 lines = lang::wrapBy(help, float(rHelp_[2]), [&](const std::string& s) { return rTextWidthRaw(s, th); });
                 if (langCheck && lines.size() > 2)
                     langOverflow(help, 0, cw_ * 2, cw_, nullptr);
@@ -3213,7 +3306,7 @@ void Frontend::remakeRender()
             splatKey_ = splatJobKey_;
             ++splatGen_;
         }
-        if (want != splatKey_ && !splatJob_.valid()) {
+        if (want != splatKey_ && !splatJob_.valid() && !vitaUi()) {
             splatJobKey_ = want, splatJobW_ = PW, splatJobH_ = PH;
             splatJob_ = std::async(std::launch::async, &Frontend::splatterLayer, cw_, ps_, splatSeed, bloodHue_);
         }

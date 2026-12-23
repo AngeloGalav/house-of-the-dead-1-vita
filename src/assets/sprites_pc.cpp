@@ -160,8 +160,9 @@ bool PcSprites::load(const std::string& installDir, std::string& err, int stage,
             continue;
         }
         Sprite& s = sprites_[i + idShift];
-        // (the first 64 pieces, as before; pchotfix: only those inside the file)
-        const uint32_t count = std::min<uint32_t>({rd<uint32_t>(rbh, o), 64u, uint32_t((base + bodySize - o - 16) / 16)});
+        // (pchotfix: only the pieces inside the file. The chapter card's film scratches 0x4D4..0x4D6 have 105-116: with
+        // the first 64 alone, as before, their bottom left was missing)
+        const uint32_t count = std::min<uint32_t>({rd<uint32_t>(rbh, o), 1024u, uint32_t((base + bodySize - o - 16) / 16)});
         for (int k = 0; k < 4; ++k)
             s.box[k] = rd<int16_t>(rbh, o + 4 + 2 * k);
         s.w = rd<int16_t>(rbh, o + 12);
@@ -598,6 +599,27 @@ void PcSprites::origin(int id, int& ox, int& oy) const
     ox = oy = 1 << 20;
     for (const Piece& p : sprites_[size_t(id)].pieces)
         ox = std::min<int>(ox, p.x0), oy = std::min<int>(oy, p.y0);
+}
+
+std::vector<uint8_t> PcSprites::whole(int id, int& ox, int& oy, int& w, int& h) const
+{
+    ox = oy = w = h = 0;
+    if (const auto c = custom_.find(id); c != custom_.end()) {
+        ox = c->second.ox, oy = c->second.oy, w = c->second.w, h = c->second.h;
+        return c->second.rgba;
+    }
+    if (id <= 0 || size_t(id) >= sprites_.size() || sprites_[size_t(id)].pieces.empty())
+        return {};
+    int x1 = -(1 << 20), y1 = x1;
+    ox = oy = 1 << 20;
+    for (const Piece& p : sprites_[size_t(id)].pieces) {
+        ox = std::min<int>(ox, p.x0), oy = std::min<int>(oy, p.y0);
+        x1 = std::max<int>(x1, p.x1), y1 = std::max<int>(y1, p.y1);
+    }
+    w = std::clamp(x1 - ox, 0, 2048), h = std::clamp(y1 - oy, 0, 2048);
+    std::vector<uint8_t> out(size_t(w) * size_t(h) * 4, 0);
+    if (!out.empty()) draw(out, id, -ox, -oy, 0, 0, w, h, w);
+    return out;
 }
 
 } // namespace hotd::assets

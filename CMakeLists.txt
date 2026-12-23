@@ -2,6 +2,8 @@ cmake_minimum_required(VERSION 3.21)
 
 # THE version (a release: change this line only): the exes' VERSIONINFO, the main menu's corner, hotd --version
 project(hotd_m2 VERSION 1.3.1 LANGUAGES C CXX)
+# the PS Vita port's own version (its main menu shows it after the game's)
+set(HOTD_VITA_PORT_VERSION 0.6.0)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -99,6 +101,7 @@ set(HOTD_GAME_SOURCES
     src/game/frontend_pcmode.cpp
     src/game/frontend_jukebox.cpp
     src/game/frontend_remake.cpp
+    src/game/frontend_vita.cpp
     src/game/frontend_range.cpp
     src/game/frontend_remake_pages.cpp
     src/game/jukebox.cpp
@@ -272,7 +275,9 @@ if(HOTD_ARCADE_SOUND)
     target_link_libraries(hotd PRIVATE hotd_arcade_sound)
     message(STATUS "Arcade sound: Musashi from ${HOTD_MUSASHI_DIR}, SCSP from ${HOTD_SCSP_DIR}")
 else()
-    message(STATUS "Arcade sound: off (set HOTD_MUSASHI_DIR and HOTD_SCSP_DIR)")
+    # its sounds as recordings (the Vita: vita/bake_arcade.cpp, vita/repack.sh)
+    target_sources(hotd PRIVATE src/audio/baked_board.cpp)
+    message(STATUS "Arcade sound: recordings (set HOTD_MUSASHI_DIR and HOTD_SCSP_DIR for the emulated board)")
 endif()
 
 
@@ -569,6 +574,10 @@ if(VITA)
         SDL_GL_SwapWindow SDL_GL_GetProcAddress
         printf fprintf vprintf vfprintf sprintf snprintf vsprintf vsnprintf asprintf vasprintf   # (util/vita_printf.cpp)
         malloc realloc calloc memalign   # (util/vita_app.cpp: bigalloc.txt)
+        sceGxmEndScene   # (render/gl_vita.cpp: the GPU's own times)
+        fopen   # (util/vita_app.cpp: a large buffer)
+        _ZNSt6thread20hardware_concurrencyEv   # (the same file: the three cores)
+        getenv   # (util/vita_app.cpp: without the C library's lock)
         pthread_create)   # (util/vita_app.cpp: the workers' stack)
     list(TRANSFORM HOTD_VITA_WRAPS PREPEND "-Wl,--wrap=")
     set_target_properties(hotd PROPERTIES LINK_DEPENDS ${CMAKE_SOURCE_DIR}/vita/pad.ld)
@@ -606,7 +615,7 @@ if(VITA)
     vita_create_self(eboot.bin hotd UNSAFE)
     add_custom_command(OUTPUT ${CMAKE_BINARY_DIR}/param.sfo
         COMMAND vita-mksfoex -s TITLE_ID=${HOTD_VITA_TITLE_ID} -s APP_VER=${HOTD_VITA_APP_VER} -d ATTRIBUTE2=12
-                "HOTD ReWrithe" ${CMAKE_BINARY_DIR}/param.sfo
+                "House of the Dead" ${CMAKE_BINARY_DIR}/param.sfo
         DEPENDS ${CMAKE_SOURCE_DIR}/CMakeLists.txt VERBATIM)
     add_custom_target(vpk ALL
         COMMAND ${CMAKE_SOURCE_DIR}/vita/package.sh ${CMAKE_BINARY_DIR} ${HOTD_VITA_APP_VER}

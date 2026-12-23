@@ -1092,10 +1092,17 @@ void GameView::draw(const Runtime& rt, int width, int height, const FrameSnapsho
     }
     extraVariant_ = -1;   // (only while that world is drawn: the game's models come from the chapter's stage again)
     if (plTable != 0 && plTable != rt.mem.u32(0xC0BD0 + uint32_t(chapter_) * 4)) {
+        // (the PC's own world file for the scene, pcAltFor: its placements of this table are in `items` already)
+        if (!(pcAlt && altByTable && std::getenv("HOTD_NO_EXTRA_STAGE")))
         items.clear();
         int other = -1;
         for (int s = 0; s < 4; ++s)
             if (plTable == rt.mem.u32(0xC0BD0 + uint32_t(s) * 4)) other = s;
+        // vita: no second stage in memory (HOTD_NO_EXTRA_STAGE): the draw zone's few pieces of that world, made in this
+        // chapter's stage when first drawn; its texture sets have the scene's area (ArcadeSource romStageTags)
+        if (other >= 0 && !pcStage_ && !nameEntry && std::getenv("HOTD_NO_EXTRA_STAGE")) otherWorld(rt, plTable, useMemZone ? &memZone : nullptr, items);
+        if (haveWorldLight && !pcStage_)
+            for (DrawItem& d : items) d.hasLight = true, std::copy(worldLight, worldLight + 3, d.light);
         if (other >= 0 && !std::getenv("HOTD_NO_EXTRA_STAGE") && ensureExtra(other, rt)) {
             int extraVariant = -1;
             if (extra_)
@@ -1239,7 +1246,7 @@ void GameView::draw(const Runtime& rt, int width, int height, const FrameSnapsho
                             id, aa->second, extraStage_, int(extra_ != nullptr), int(extra_ && extra_->models.count(id)));
             }
 #ifdef __vita__
-        if (from == stage_.get())
+        if (from == stage_.get() || from == pcStage_.get())
             lazyModel(id);   // (vita: the stage loaded only its world and this chapter's creatures)
 #endif
         auto m = from->models.find(id);
@@ -1312,6 +1319,14 @@ void GameView::draw(const Runtime& rt, int width, int height, const FrameSnapsho
             // (leftovers: the PC's car (WORLD6's 0x950 / 0x951) is longer at the front: 8 still left its bumper over
             // the pillar; 20 hides it there and keeps the number plate over the floor; 28+ the floor starts to win)
             d.push = push ? float(std::atof(push)) : pcStage_ ? 20.0f : 8.0f;
+        }
+        // the attract's prologue: the woman with her back to the big double door (0x73A / 0x73B, there at 10 times its
+        // size: nowhere else) stands a unit or two inside its leaves as the camera comes near. The Model 2 sorts
+        // polygons and draws her whole; our depth test had the door over her hand, with the PC models (no floor pull)
+        // over all of her: the leaves' depth is taken further (the picture's place kept)
+        if ((dm.model == 0x73A || dm.model == 0x73B) && w.r[0] > 9.0f) {
+            static const char* push = std::getenv("HOTD_DOOR_PUSH");   // (testing: another distance)
+            d.push = push ? float(std::atof(push)) : 10.0f;
         }
         // Dr Curien's death (Chapter 4, before the Magician's fight): lying on his front, his shoulders and upper arms
         // (kyubkata* / kyubude*) cut through his coat's back (the chest, kyubmune00a 0x1D0B) from inside. The Model 2
@@ -1497,18 +1512,29 @@ void GameView::draw(const Runtime& rt, int width, int height, const FrameSnapsho
     if (blendItems) {
         const size_t nn = rt.drawList.size(), np = prev->drawList.size();
         matchOf.assign(nn, SIZE_MAX);
-        std::map<Key, std::vector<size_t>> prevByKey;
-        std::map<Key, size_t> keyUsed;
-        for (size_t i = 0; i < np; ++i)
-            prevByKey[keyOf(prev->drawList[i])].push_back(i);
         std::vector<char> prevUsed(np, 0);
-        for (size_t i = 0; i < nn; ++i) {
-            const Key k = keyOf(rt.drawList[i]);
-            const size_t n = keyUsed[k]++;
-            auto pk = prevByKey.find(k);
-            if (pk != prevByKey.end() && n < pk->second.size()) {
-                matchOf[i] = pk->second[n];
-                prevUsed[pk->second[n]] = 1;
+        // perf: the lists' equal beginning is matched one to one (each key's n-th there is the n-th in both), mostly
+        // all of them; the rest by sorted lists of (key, index): equal keys in their order, the n-th with the n-th
+        size_t same = 0;
+        while (same < nn && same < np && keyOf(rt.drawList[same]) == keyOf(prev->drawList[same])) {
+            matchOf[same] = same;
+            prevUsed[same] = 1;
+            ++same;
+        }
+        std::vector<std::pair<Key, size_t>> keysNow, keysPrev;
+        keysNow.reserve(nn - same);
+        keysPrev.reserve(np - same);
+        for (size_t i = same; i < nn; ++i) keysNow.push_back({keyOf(rt.drawList[i]), i});
+        for (size_t i = same; i < np; ++i) keysPrev.push_back({keyOf(prev->drawList[i]), i});
+        std::sort(keysNow.begin(), keysNow.end());
+        std::sort(keysPrev.begin(), keysPrev.end());
+        for (size_t a = 0, b = 0; a < keysNow.size() && b < keysPrev.size();) {
+            if (keysNow[a].first < keysPrev[b].first) ++a;
+            else if (keysPrev[b].first < keysNow[a].first) ++b;
+            else {
+                matchOf[keysNow[a].second] = keysPrev[b].second;
+                prevUsed[keysPrev[b].second] = 1;
+                ++a, ++b;
             }
         }
         std::map<Loose, std::vector<size_t>> restNow, restPrev;
@@ -1994,17 +2020,46 @@ bool GameView::placedItem(int slot, uint32_t id, const float rot[9], const float
     return true;
 }
 
+void GameView::otherWorld(const Runtime& rt, uint32_t table, const std::set<int>* zone, std::vector<DrawItem>& items)
+{
+    if (otherTable_ != table) {   // (24 bytes a placement: id, x, y, z, flag, pointer; ends with 0xFFFFFFFF)
+        otherTable_ = table;
+        otherPlaced_.clear();
+        for (int i = 0; i < 0x100; ++i) {
+            const uint32_t p = table + uint32_t(i) * 0x18;
+            Placement pl;
+            pl.romIndex = i;
+            pl.id = pl.modelKey = rt.mem.u32(p);
+            if (pl.id == 0xFFFFFFFF) break;
+            for (int k = 0; k < 3; ++k) pl.pos[k] = rt.mem.f32(p + 4 + uint32_t(k) * 4);
+            otherPlaced_.push_back(pl);
+        }
+        SDL_Log("view: another stage's world (table %#x, %zu placements) from this chapter's stage", table, otherPlaced_.size());
+    }
+    for (const Placement& pl : otherPlaced_) {
+        if (!zone || !zone->count(pl.romIndex)) continue;
+        lazyModel(pl.id);
+        const auto m = stage_->models.find(pl.id);
+        if (m == stage_->models.end() || m->second.triangleCount() == 0) {
+            if (missingModels_.insert(pl.id).second) SDL_Log("model %#x of another stage's world is not loaded", pl.id);
+            continue;
+        }
+        items.push_back(DrawItem{stage_.get(), &m->second, &pl, m->second.preferredVariant});
+    }
+}
+
 void GameView::lazyModel(uint32_t id)
 {
 #ifdef __vita__
-    if (!stage_ || !source_ || pcStage_ || stage_->models.count(id) || !lazyTried_.insert(id).second)
+    StageData* to = pcStage_ ? pcStage_.get() : stage_.get();
+    if (!to || !source_ || (pcStage_ && !pcSource_) || to->models.count(id) || !lazyTried_.insert(id).second)
         return;
     Model m;
-    if (!source_->buildModel(stage_->stage, id, int(stage_->textureSets.size()), m))
+    if (pcStage_ ? !pcSource_->buildModel(*to, id, m) : !source_->buildModel(to->stage, id, int(to->textureSets.size()), m))
         return;
     markCoplanarLayers(m);
-    Model& in = stage_->models[id] = std::move(m);
-    renderer.uploadModel(*stage_, in);
+    Model& in = to->models[id] = std::move(m);
+    renderer.uploadModel(*to, in);
     for (Mesh& me : in.meshes)
         me.releaseVertices();
 #else

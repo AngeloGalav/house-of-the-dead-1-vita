@@ -946,6 +946,13 @@ void Hud::upload(const std::vector<uint8_t>& rgba, int W, int H, int ww, int wh,
     gl::PixelStorei(gl::UNPACK_ALIGNMENT, 1);
     gl::TexImage2D(gl::TEXTURE_2D, 0, gl::RGBA8, W, H, 0, gl::RGBA, gl::UNSIGNED_BYTE, rgba.data());
 #endif
+    drawPicture(tex, W, H, ww, wh, dx, fit, wide, wideW, 0, H);
+}
+
+// upload's drawing: the texture tex holds rows [row0, row1) of the W x H picture (all of them, or a band of text)
+void Hud::drawPicture(unsigned tex, int W, int H, int ww, int wh, float dx, bool fit, int wide, int wideW, int row0, int row1)
+{
+    gl::BindTexture(gl::TEXTURE_2D, tex);
     const float s = fit ? std::min(float(ww) / float(W), float(wh) / float(H)) : float(wh) / float(H);
     // GitHub #43 (2026-11-04: "bilinear filtering is applied to HUD elements"; MAME 0.286 vs 1.1): the 2D layer (the HUD,
     // the title, the cards) is the tilemap's pixels, never filtered on the arcade (only the 3D's texels are): magnified
@@ -975,7 +982,8 @@ void Hud::upload(const std::vector<uint8_t>& rgba, int W, int H, int ww, int wh,
     gl::Enable(gl::BLEND);
     gl::BlendFunc(gl::SRC_ALPHA, gl::ONE_MINUS_SRC_ALPHA);
     gl::UseProgram(program_);
-    gl::Uniform4f(uRect_, -1.0f + 2.0f * x0 / float(ww), -1.0f + 2.0f * y0 / float(wh), 2.0f * pw / float(ww), 2.0f * ph / float(wh));
+    const float by = y0 + float(H - row1) * s, bh = float(row1 - row0) * s;   // (from the window's bottom)
+    gl::Uniform4f(uRect_, -1.0f + 2.0f * x0 / float(ww), -1.0f + 2.0f * by / float(wh), 2.0f * pw / float(ww), 2.0f * bh / float(wh));
     if (widened)
         gl::Uniform4f(uUV_, u0, u1, 1.0f, 0.0f);
     gl::ActiveTexture(gl::TEXTURE0);
@@ -1203,11 +1211,87 @@ void Hud::pcFadeDraw(float level, int ww, int wh)
 // layers 1 / 3 only while their mask is on) as the PC sprite showing the same picture, at its cell (8 units of the
 // PC's 512 x 384 grid = 10 pixels of its 640 x 480 screen); the subtitles in the PC's font (sprite = character - 0x1E,
 // centred where the arcade centres its line)
+const Hud::PcTex& Hud::pcTexture(int id, bool half)
+{
+    PcTex& t = pcTex_[id * 4 + (pcSprites_.brown() ? 2 : 0) + (half ? 1 : 0)];
+    t.used = pcTexFrame_;
+    if (t.tex || t.w < 0)
+        return t;
+    std::vector<uint8_t> px = pcSprites_.whole(id, t.ox, t.oy, t.w, t.h);
+    if (px.empty() || t.w <= 0 || t.h <= 0) {
+        t.w = -1;   // (nothing to draw)
+        return t;
+    }
+    if (half)
+        for (size_t i = 3; i < px.size(); i += 4) px[i] = uint8_t(px[i] / 2);
+    // room first: the pictures not drawn for the longest time go
+    while (pcTexBytes_ > (12u << 20)) {
+        auto old = pcTex_.end();
+        for (auto it = pcTex_.begin(); it != pcTex_.end(); ++it)
+            if (it->second.tex && it->second.used + 2 < pcTexFrame_ && (old == pcTex_.end() || it->second.used < old->second.used)) old = it;
+        if (old == pcTex_.end())
+            break;
+        gl::DeleteTextures(1, &old->second.tex);
+        pcTexBytes_ -= size_t(old->second.w) * size_t(old->second.h) * 4;
+        pcTex_.erase(old);
+    }
+    gl::GenTextures(1, &t.tex);
+    gl::BindTexture(gl::TEXTURE_2D, t.tex);
+    gl::PixelStorei(gl::UNPACK_ALIGNMENT, 1);
+    gl::TexImage2D(gl::TEXTURE_2D, 0, gl::RGBA8, t.w, t.h, 0, gl::RGBA, gl::UNSIGNED_BYTE, px.data());
+    gl::TexParameteri(gl::TEXTURE_2D, gl::TEXTURE_MIN_FILTER, gl::LINEAR);
+    gl::TexParameteri(gl::TEXTURE_2D, gl::TEXTURE_MAG_FILTER, gl::LINEAR);
+    gl::TexParameteri(gl::TEXTURE_2D, gl::TEXTURE_WRAP_S, gl::CLAMP_TO_EDGE);
+    gl::TexParameteri(gl::TEXTURE_2D, gl::TEXTURE_WRAP_T, gl::CLAMP_TO_EDGE);
+    pcTexBytes_ += size_t(t.w) * size_t(t.h) * 4;
+    return t;
+}
+
+// the sprites of one of drawPc2D's canvases, where upload() would have put the canvas (wideW: stretched across it)
+void Hud::drawPcOps(int target, int ww, int wh, float dx, int wideW)
+{
+    const float W = float(assets::PcSprites::kWidth), H = float(assets::PcSprites::kHeight), s = float(wh) / H;
+    const float sx = float(wideW) > W * s + 0.5f ? float(wideW) / W : s;
+    bool set = false;
+    for (const PcOp& o : pcOps_) {
+        if (o.target != target)
+            continue;
+        const PcTex& t = pcTexture(o.id, o.half != 0);
+        if (!t.tex)
+            continue;
+        const int x = o.x + t.ox, y = o.y + t.oy;
+        const int x0 = std::max(x, o.x0), y0 = std::max(y, o.y0), x1 = std::min(x + t.w, o.x1), y1 = std::min(y + t.h, o.y1);
+        if (x0 >= x1 || y0 >= y1)
+            continue;
+        if (!set) {
+            gl::Viewport(0, 0, ww, wh);
+            gl::Disable(gl::DEPTH_TEST);
+            gl::Enable(gl::BLEND);
+            gl::BlendFunc(gl::SRC_ALPHA, gl::ONE_MINUS_SRC_ALPHA);
+            gl::UseProgram(program_);
+            gl::ActiveTexture(gl::TEXTURE0);
+            gl::BindVertexArray(vao_);
+            set = true;
+        }
+        gl::BindTexture(gl::TEXTURE_2D, t.tex);
+        const float left = float(ww) / 2.0f + (float(x0) - W / 2.0f) * sx + dx, wide = float(x1 - x0) * sx;
+        gl::Uniform4f(uRect_, -1.0f + 2.0f * left / float(ww), 1.0f - 2.0f * float(y1) * s / float(wh), 2.0f * wide / float(ww),
+                      2.0f * float(y1 - y0) * s / float(wh));
+        gl::Uniform4f(uUV_, float(x0 - x) / float(t.w), float(x1 - x) / float(t.w), float(y1 - y) / float(t.h), float(y0 - y) / float(t.h));
+        gl::DrawArrays(gl::TRIANGLE_STRIP, 0, 4);
+    }
+    if (!set)
+        return;
+    gl::BindVertexArray(0);
+    gl::Uniform4f(uUV_, 0.0f, 1.0f, 1.0f, 0.0f);
+    gl::Disable(gl::BLEND);
+    gl::Enable(gl::DEPTH_TEST);
+}
+
 void Hud::drawPc2D(const Runtime& rt, int ww, int wh)
 {
     pcSprites_.setBrown(rt.greyPalette.on);   // the PC's grey look: the 2D through BROWN.PAL too (Hud::draw resets it)
     const int W = assets::PcSprites::kWidth, H = assets::PcSprites::kHeight;
-    rgba_.assign(size_t(W) * H * 4, 0);
     // rainbow2 (Rainbow Blood): every sprite's blood texels (the GAME OVER screen's blood) in the rainbow; the hit marks
     // (Runtime::cellHud 2: the PC's 0x47E..0x483, the same red in every blood set) by their red share, their hue moving
     // across the screen with Each Splash; with HUD & Crosshair: HUD / Both the player HUD by its brightest channel in
@@ -1223,11 +1307,29 @@ void Hud::drawPc2D(const Runtime& rt, int ww, int wh)
             pcSprites_.setTint(kind == 2 ? 1 : 2, c);
     };
     port::Mem& mem = rt.mem;
+#ifdef __vita__
+    static const bool quads = true;
+#else
+    static const bool quads = std::getenv("HOTD_PC_2D_QUADS") != nullptr;   // (testing)
+#endif
+    // (Rainbow Blood's colours and the name entry's scaled letters are made on the CPU)
+    const bool gpu = quads && !rbOn && !(rt.name_entry_active() && !rt.pcNameModels.empty());
+    if (!gpu) rgba_.assign(size_t(W) * H * 4, 0);
+    pcOps_.clear();
+    auto spr = [&](std::vector<uint8_t>& canvas, int id, int x, int y, int cx0 = 0, int cy0 = 0, int cx1 = assets::PcSprites::kWidth,
+                   int cy1 = assets::PcSprites::kHeight, bool half = false) {
+        if (!gpu) {
+            pcSprites_.draw(canvas, id, x, y, cx0, cy0, cx1, cy1);
+            return;
+        }
+        const int target = &canvas == &wideBg_ ? 1 : &canvas == &wideTop_ ? 2 : &canvas == &sideRgba_[0] ? 3 : &canvas == &sideRgba_[1] ? 4 : 0;
+        pcOps_.push_back({target, id, x, y, std::max(cx0, 0), std::max(cy0, 0), std::min(cx1, W), std::min(cy1, H), half ? 1 : 0});
+    };
     bool any = false, sideAny[2] = {};
     struct PcLine { std::string text; int x, y; };   // (lang: the PC font's words as text, see the end)
     std::vector<PcLine> langPc;
     for (auto& b : sideRgba_)
-        std::fill(b.begin(), b.end(), uint8_t(0));
+        if (!gpu) std::fill(b.begin(), b.end(), uint8_t(0));
     constexpr int kRows = Runtime::kPcRows;
     const int16_t mode = mem.at<int16_t>(G::game_mode);
     const bool inGame = mode == 4 || mode == 5;
@@ -1240,7 +1342,7 @@ void Hud::drawPc2D(const Runtime& rt, int ww, int wh)
     const bool wallPc = wideKind == kWideWall && rt.pcModels;
     const bool wide = wideKind == kWideCard || wideKind == kWidePicture || wallPc;
     bool anyBg = false, anyTop = false;
-    if (wide) {
+    if (wide && !gpu) {
         wideBg_.assign(size_t(W) * H * 4, 0);
         wideTop_.assign(size_t(W) * H * 4, 0);
     }
@@ -1290,7 +1392,7 @@ void Hud::drawPc2D(const Runtime& rt, int ww, int wh)
                     continue;
                 // display2: a corner's sprite goes to its side canvas, moved to the window's edge below
                 const int side = anchorEdges && !rt.clear.active && !wide ? rt.cellSide[ci] : 0;
-                if (side && sideRgba_[side - 1].size() != size_t(W) * H * 4)
+                if (side && !gpu && sideRgba_[side - 1].size() != size_t(W) * H * 4)
                     sideRgba_[side - 1].assign(size_t(W) * H * 4, 0);
                 const int wl = !wide ? 0 : wallPc ? (l >= 2 ? 2 : 0) : l >= 2 ? 1 : l == 1 && wideKind == kWideCard ? 2 : 0;   // (wide2d)
                 std::vector<uint8_t>& canvas = side ? sideRgba_[side - 1] : wl == 1 ? wideBg_ : wl == 2 ? wideTop_ : rgba_;
@@ -1306,7 +1408,7 @@ void Hud::drawPc2D(const Runtime& rt, int ww, int wh)
                     const int skipL = clip ? int(clip & 0xFF) : 0, skipT = clip ? int(clip >> 8 & 0xFF) : 0;
                     const int cw = clip ? int(clip >> 16 & 0xFF) : (pcSprites_.width(id) + 9) / 10,
                               ch = clip ? int(clip >> 24) : (pcSprites_.height(id) + 9) / 10;
-                    pcSprites_.draw(canvas, id, px - (skipL + code) * 10, py - skipT * 10, px, py, px + cw * 10, py + ch * 10);
+                    spr(canvas, id, px - (skipL + code) * 10, py - skipT * 10, px, py, px + cw * 10, py + ch * 10);
                 } else if (const uint32_t clip = rt.pcClip[ci]) {
                     // a clipped draw: the PC picture's matching part (cells of 10 PC pixels)
                     const int skipL = int(clip & 0xFF), skipT = int(clip >> 8 & 0xFF), cw = int(clip >> 16 & 0xFF),
@@ -1314,10 +1416,14 @@ void Hud::drawPc2D(const Runtime& rt, int ww, int wh)
                     // pcrank: a PC picture at the arcade's own size (the rank cards 0x593..: 224 x 232 as the arcade's
                     // 28 x 29 cells, where the rest is drawn 1.25 times larger) skips 8 of its pixels a cell
                     const int u = pcSprites_.height(id) == (skipT + ch) * 8 && pcSprites_.width(id) == (skipL + cw) * 8 ? 8 : 10;
-                    pcSprites_.draw(canvas, id, px - skipL * u, py - skipT * u, px, py, px + cw * u, py + ch * u);
+                    spr(canvas, id, px - skipL * u, py - skipT * u, px, py, px + cw * u, py + ch * u);
                 } else if (translucentMarks && rt.cellHud[ci] == 2) {
                     // bugs1 (#35, Hit Marks: See-through): the PC's hit mark (0x47E..0x483, a whole picture) at half
                     // alpha over what is drawn, as its Direct3D mode shows them (the blend level not read: 1/2)
+                    if (gpu) {
+                        spr(canvas, id, px, py, 0, 0, W, H, true);
+                        continue;
+                    }
                     const int sw = pcSprites_.width(id), sh = pcSprites_.height(id);
                     markLayer_.assign(size_t(W) * H * 4, 0);
                     pcSprites_.draw(markLayer_, id, px, py);
@@ -1333,7 +1439,7 @@ void Hud::drawPc2D(const Runtime& rt, int ww, int wh)
                             canvas[o + 3] = uint8_t(std::clamp(oa * 255.0f + 0.5f, 0.0f, 255.0f));
                         }
                 } else {
-                    pcSprites_.draw(canvas, id, px, py);
+                    spr(canvas, id, px, py);
                 }
                 pcSprites_.setTint(0, nullptr);
             }
@@ -1357,7 +1463,7 @@ void Hud::drawPc2D(const Runtime& rt, int ww, int wh)
             if (s.compare(0, 6, "SCORE:") != 0)
                 continue;
             const int side = anchorEdges && !rt.clear.active && !top ? rt.cellSide[size_t(row) * 64 + size_t(nx)] : 0;
-            if (side && sideRgba_[side - 1].size() != size_t(W) * H * 4)
+            if (side && !gpu && sideRgba_[side - 1].size() != size_t(W) * H * 4)
                 sideRgba_[side - 1].assign(size_t(W) * H * 4, 0);
             std::vector<uint8_t>& canvas = side ? sideRgba_[side - 1] : rgba_;
             (side ? sideAny[side - 1] : any) = true;
@@ -1376,7 +1482,7 @@ void Hud::drawPc2D(const Runtime& rt, int ww, int wh)
                     continue;
                 }
                 if (rbHud) rbTint(1, p * 300, 0);   // (rainbow2: the HUD option; the player's half)
-                pcSprites_.draw(canvas, g, x, row * 10);
+                spr(canvas, g, x, row * 10);
                 pcSprites_.setTint(0, nullptr);
                 x += pcSprites_.width(g) + 1;
             }
@@ -1478,7 +1584,7 @@ void Hud::drawPc2D(const Runtime& rt, int ww, int wh)
                 x += 8;
                 continue;
             }
-            pcSprites_.draw(rgba_, g, x, 360);
+            spr(rgba_, g, x, 360);
             x += pcSprites_.width(g) + 1;
         }
         any = true;
@@ -1519,10 +1625,10 @@ void Hud::drawPc2D(const Runtime& rt, int ww, int wh)
                     x += 8;
                     continue;
                 }
-                pcSprites_.draw(rgba_, g, x, 0x1C2);
+                spr(rgba_, g, x, 0x1C2);
                 x += pcSprites_.width(g) + 1;
             }
-            pcSprites_.draw(rgba_, 0xAC + left, x, 0x1BE);
+            spr(rgba_, 0xAC + left, x, 0x1BE);
             any = true;
         }
     }
@@ -1531,11 +1637,16 @@ void Hud::drawPc2D(const Runtime& rt, int ww, int wh)
     // no key / button is pressed; not in mode 8) the line "Press SPACE to skip Demo" blinks every 500 ms (here 30
     // ticks), centred (width 0x427F64: glyph width + 1, a space 8) at y 0x168 in the font of flag 0x20000 (sprite =
     // character - 0x20 + 0x19D, 0x41AA54 draws it)
+#ifdef __vita__
+    static const char* const kSkipDemo = "Press START to skip Demo";
+#else
+    static const char* const kSkipDemo = "Press SPACE to skip Demo";
+#endif
     const bool demoLine = !clean && rt.attract && (mode == 2 || mode == 3 || mode == 9) && (rt.frameCount / 30) % 2 == 0;
     if (demoLine && lang::active()) {
-        langPc.push_back({"Press SPACE to skip Demo", 0x280 / 2, 0x168});
+        langPc.push_back({kSkipDemo, 0x280 / 2, 0x168});
     } else if (demoLine) {
-        static const char* kText = "Press SPACE to skip Demo";
+        static const char* kText = kSkipDemo;
         auto glyph = [](unsigned char c) { return c > 0x20 && c < 0x7F ? int(c) - 0x20 + 0x19D : -1; };
         int width = 0;
         for (const char* c = kText; *c; ++c) {
@@ -1549,12 +1660,33 @@ void Hud::drawPc2D(const Runtime& rt, int ww, int wh)
                 x += 8;
                 continue;
             }
-            pcSprites_.draw(rgba_, g, x, 0x168);
+            spr(rgba_, g, x, 0x168);
             x += pcSprites_.width(g) + 1;
         }
         any = true;
     }
     pcSprites_.setBloodTexelTint(nullptr);   // (rainbow2)
+    if (gpu) {
+        ++pcTexFrame_;
+        if (anyBg) {   // (extended past its edges by their pixels: one picture, composed when its sprites change)
+            std::vector<PcOp> bg;
+            for (const PcOp& o : pcOps_)
+                if (o.target == 1) bg.push_back(o);
+            if (bg != pcBgOps_ || pcSprites_.brown() || wideBg_.size() != size_t(W) * H * 4) {
+                wideBg_.assign(size_t(W) * H * 4, 0);
+                for (const PcOp& o : bg) pcSprites_.draw(wideBg_, o.id, o.x, o.y, o.x0, o.y0, o.x1, o.y1);
+                pcBgOps_.swap(bg);
+            }
+            upload(wideBg_, W, H, ww, wh, 0.0f, false, 2, wideW);
+        }
+        const float edge = leftEdge(W, H, ww, wh);
+        drawPcOps(2, ww, wh, 0.0f, wideW);
+        drawPcOps(0, ww, wh, 0.0f, 0);
+        drawPcOps(3, ww, wh, -edge, 0);
+        drawPcOps(4, ww, wh, edge, 0);
+        anyBg = anyTop = any = sideAny[0] = sideAny[1] = false;
+    } else
+        pcBgOps_.clear();
     if (anyBg)   // (wide2d)
         upload(wideBg_, W, H, ww, wh, 0.0f, false, 2, wideW);
     if (anyTop)
@@ -1646,6 +1778,9 @@ void Hud::loadPcSprites()
     pcEs_ = hotd::pcSpanishTextures();   // (spanish3)
     esLoaded_ = "-";
     std::string err;
+    for (auto& [key, t] : pcTex_)   // (other pictures: their textures made again)
+        if (t.tex) gl::DeleteTextures(1, &t.tex);
+    pcTex_.clear(), pcTexBytes_ = 0, pcBgOps_.clear();
     if (pcDir_.empty() || !pcSprites_.load(pcDir_, err, 1, blood_)) {
         label_.setText({"PC HUD sprites: " + (pcDir_.empty() ? std::string("no PC folder") : err) + " (placeholder)"}, 1);
         return;
@@ -1908,11 +2043,22 @@ void Hud::drawPause(int selection, int ww, int wh)
     if (!pcTried_)
         loadPcSprites();
     // fxux: every way of drawing it keeps its items' rectangles (pauseItemAt: the pointer, the VR gun)
-    pauseRects_.clear();
     const bool own = pauseLines.size() >= 2;   // (#5 / fxux: Settings, Retry Chapter, the game over's menu)
     const std::vector<std::string> L = own ? pauseLines : std::vector<std::string>{"PAUSED", "Continue", "Exit"};
     const int items = int(L.size()) - 1;
-    if (!pcSprites_.loaded() || lang::active()) {   // no PC sprites (or a language: its words): the lines as text
+    const bool asText = !pcSprites_.loaded() || lang::active();
+    if (asText) pauseKey_.clear();
+    if (!asText) {   // (the PC's letters with their edge take a while to draw: only when the menu changed)
+        std::string key = std::to_string(selection);
+        for (const std::string& l : L) key += "|" + l;
+        if (key == pauseKey_ && !pausePx_.empty()) {
+            upload(pausePx_, assets::PcSprites::kWidth, assets::PcSprites::kHeight, ww, wh);
+            return;
+        }
+        pauseKey_ = key;
+    }
+    pauseRects_.clear();
+    if (asText) {   // no PC sprites (or a language: its words): the lines as text
         std::vector<std::string> t = {L[0], ""};
         for (int i = 0; i < items; ++i)
             t.push_back(i == selection ? "> " + lang::tr(L[size_t(i) + 1]) + " <" : L[size_t(i) + 1]);
@@ -1986,6 +2132,7 @@ void Hud::drawPause(int selection, int ww, int wh)
                 x += pcSprites_.width(glyph(c, 0x2000000)) + 1;
             }
         }
+        pausePx_ = rgba_;
         upload(rgba_, W, H, ww, wh);
         return;
     }
@@ -2008,6 +2155,7 @@ void Hud::drawPause(int selection, int ww, int wh)
             x += pcSprites_.width(g) + 1;
         }
     }
+    pausePx_ = rgba_;
     upload(rgba_, W, H, ww, wh);
 }
 
@@ -2414,6 +2562,39 @@ float Hud::scoreText(const Runtime& rt, std::vector<uint8_t>& dst, int W, int H,
     return float(width);
 }
 
+// survival's lines (docs/vita.md): kept as a texture of their own rows, made again only when a line of it changes. Each
+// frame cleared, drew, compared and sent two or three whole pictures before (Survival at 22 fps on the Vita)
+void Hud::drawTextLines(const Runtime& rt, int slot, const std::vector<TextLine>& lines, int W, int H, int ww, int wh, float dx)
+{
+    if (lines.empty() || slot < 0 || slot >= int(std::size(textKept_)))
+        return;
+    TextKept& k = textKept_[slot];
+    if (!k.tex || k.W != W || k.H != H || k.lines != lines) {
+        float y0 = float(H), y1 = 0.0f;
+        for (const TextLine& l : lines) {   // (a glyph: 8 pixels high, the PC's font up to 20; the outline's margin)
+            y0 = std::min(y0, l.y - 4.0f);
+            y1 = std::max(y1, l.y + 20.0f * float(l.sc) + 4.0f);
+        }
+        k.row0 = std::clamp(int(std::floor(y0)), 0, H - 1);
+        k.row1 = std::clamp(int(std::ceil(y1)), k.row0 + 1, H);
+        const int rows = k.row1 - k.row0;
+        textPx_.assign(size_t(W) * size_t(rows) * 4, 0);
+        const bool outline = gGlyphOutline;
+        for (const TextLine& l : lines) {
+            gGlyphOutline = l.outline;
+            scoreText(rt, textPx_, W, rows, l.s, l.x, l.y - float(k.row0), l.sc, l.align, l.rgb.data(), false);
+        }
+        gGlyphOutline = outline;
+        if (!k.tex)
+            gl::GenTextures(1, &k.tex);
+        gl::BindTexture(gl::TEXTURE_2D, k.tex);
+        gl::PixelStorei(gl::UNPACK_ALIGNMENT, 1);
+        gl::TexImage2D(gl::TEXTURE_2D, 0, gl::RGBA8, W, rows, 0, gl::RGBA, gl::UNSIGNED_BYTE, textPx_.data());
+        k.lines = lines, k.W = W, k.H = H;
+    }
+    drawPicture(k.tex, W, H, ww, wh, dx, false, 0, 0, k.row0, k.row1);
+}
+
 // Survival Mode (game/survival.h) and the weapons (game/weapons.h): the round line at the top centre, the moment's
 // banner, the shop's signs (their models are 3D: the weapons' overlay) and per player the weapon with its magazine /
 // reserve, Survival's points, "x N" beside the one bullet past 6 rounds, a moment's notice (a new weapon, one gone)
@@ -2435,18 +2616,18 @@ void Hud::drawSurvival(const Runtime& rt, int ww, int wh, int scale)
     static const uint8_t kWhite[3] = {255, 255, 255}, kGold[3] = {255, 214, 90}, kRed[3] = {255, 70, 50},
                          kGrey[3] = {165, 165, 165}, kSeat[4][3] = {{255, 110, 90}, {120, 170, 255}, {110, 230, 110}, {255, 230, 90}};
     std::vector<std::string> fallback;
-    std::vector<uint8_t> mid(size_t(W) * H * 4, 0);
-    bool midAny = false;
+    std::vector<TextLine> mid;
+    std::vector<uint8_t> none;   // (scoreText's canvas when it only measures)
     const int big = pc && std::getenv("HOTD_SURVIVAL_PC_FONT") ? 1 : 2;   // (the PC's letters are 1.6 times the arcade's cell)
-    auto text = [&](std::vector<uint8_t>& dst, const std::string& s, float x, float y, int sc, int align, const uint8_t* rgb) {
+    auto text = [&](std::vector<TextLine>& dst, const std::string& s, float x, float y, int sc, int align, const uint8_t* rgb) {
         if (s.empty())
             return 0.0f;
         if (!scoreFontText(s)) {
             fallback.push_back(s);
             return 0.0f;
         }
-        midAny = midAny || &dst == &mid;
-        return scoreText(rt, dst, W, H, s, x, y, sc, align, rgb, false);
+        dst.push_back({s, x, y, sc, align, {rgb[0], rgb[1], rgb[2]}, gGlyphOutline});
+        return scoreText(rt, none, W, H, s, x, y, sc, align, rgb, true);
     };
     // (game over sub-modes 2 / 3: the arcade's route map until qa2; now Survival's own results over an empty picture,
     // game/flow.cpp. The title block shows over the fallen players' scene and the GAME OVER card)
@@ -2538,7 +2719,7 @@ void Hud::drawSurvival(const Runtime& rt, int ww, int wh, int scale)
                     for (int p = 0; p < n && p < 4; ++p)
                         if (can[p]) {
                             tags[p] = std::to_string(p + 1) + "P";
-                            w += (w > 0 ? cell : 0.0f) + scoreText(rt, mid, W, H, tags[p], 0, 0, 1, 0, kWhite, true);
+                            w += (w > 0 ? cell : 0.0f) + scoreText(rt, none, W, H, tags[p], 0, 0, 1, 0, kWhite, true);
                         }
                     float x = toX(s.x) - w * 0.5f;
                     for (int p = 0; p < n && p < 4; ++p)
@@ -2551,12 +2732,11 @@ void Hud::drawSurvival(const Runtime& rt, int ww, int wh, int scale)
             // the moment's banner (a round's start / clear, the arena's name, the results): two cells high in rows
             // 0x12-0x13, the gap between players 3 / 4's RELOAD prompts (rows 0xA-0x11) and players 1 / 2's (0x14 on),
             // the same place for 1-4 players; a long one one cell high, in the middle of that gap
-            const bool small = scoreText(rt, mid, W, H, h.banner, 0, 0, big, 0, kWhite, true) > 470.0f * u;
+            const bool small = scoreText(rt, none, W, H, h.banner, 0, 0, big, 0, kWhite, true) > 470.0f * u;
             text(mid, h.banner, toX(0), (small ? 0x12 + 0.5f : 0x12) * cell, small ? 1 : big, 1, bc);
         }
     }
-    if (midAny)
-        upload(mid, W, H, ww, wh);
+    drawTextLines(rt, 4, mid, W, H, ww, wh, 0.0f);
     // the seats' lines: players 1 / 2 above their bullets (bottom corners), 3 / 4 under their bands (top corners);
     // over the shop the points and "X N". Rows: the notice, the weapon, the points, then the game's bullets (0x26)
     const bool shop = h.shopOpen();
@@ -2574,7 +2754,7 @@ void Hud::drawSurvival(const Runtime& rt, int ww, int wh, int scale)
                 // on their row, as in play (the shop's tighter rows not used: nothing to buy)
                 if (h.active() && h.seat[p].out) {
                     const bool left = p == 0 || p == 2, top = p >= 2;
-                    std::vector<uint8_t> img(size_t(W) * H * 4, 0);
+                    std::vector<TextLine> img;
                     const float edge = left ? 2.0f * cell : 0x3D * cell;
                     const int align = left ? 0 : 2;
                     const float topY = 7.9f * cell;
@@ -2582,13 +2762,13 @@ void Hud::drawSurvival(const Runtime& rt, int ww, int wh, int scale)
                     char b[32];
                     std::snprintf(b, sizeof b, "%s:%05d", lang::tr("PTS").c_str(), std::min(h.seat[p].points, 99999));
                     text(img, b, edge, top ? topY + 1.1f * cell : base, 1, align, kGold);
-                    upload(img, W, H, ww, wh, left ? -x0 : x0);
+                    drawTextLines(rt, p, img, W, H, ww, wh, left ? -x0 : x0);
                 }
                 continue;
             }
             const Weapons::Seat& s = wp.seat[p];
             const bool left = p == 0 || p == 2, top = p >= 2;
-            std::vector<uint8_t> img(size_t(W) * H * 4, 0);
+            std::vector<TextLine> img;
             const float edge = left ? 2.0f * cell : 0x3D * cell;   // (cell 2 / the right edge's 0x3D, as the bullets)
             const int align = left ? 0 : 2;
             // survfix2: players 3 / 4's lines from row 7.9, right under their band (its 3P / 4P ends in row 7.5), the points
@@ -2620,8 +2800,8 @@ void Hud::drawSurvival(const Runtime& rt, int ww, int wh, int scale)
                     ammo = lang::tr("RESERVE") + " " + std::to_string(s.reserve[s.cur]);
                 else if (s.cur != kPistol)
                     ammo = std::to_string(int(pl.rounds)) + "/" + std::to_string(s.reserve[s.cur]);
-                const float nw = scoreText(rt, img, W, H, name, 0, 0, 1, 0, kWhite, true);
-                const float aw = scoreText(rt, img, W, H, ammo, 0, 0, 1, 0, kWhite, true);
+                const float nw = scoreText(rt, none, W, H, name, 0, 0, 1, 0, kWhite, true);
+                const float aw = scoreText(rt, none, W, H, ammo, 0, 0, 1, 0, kWhite, true);
                 const uint8_t* ac = s.reload > 0 || (low && top) || (!top && s.reserve[s.cur] == 0) ? kRed : kWhite;
                 const uint8_t* nc = newWeapon ? kSeat[p] : kWhite;
                 if (left) {
@@ -2646,7 +2826,7 @@ void Hud::drawSurvival(const Runtime& rt, int ww, int wh, int scale)
             if (pl.rounds > 6 && !top)   // (qa2: red when a quarter or less is left, as the weapon line's count was)
                 text(img, "X" + std::to_string(int(pl.rounds)), left ? 4.0f * cell : 0x3A * cell, 0x27 * cell, 1, align,
                      pl.rounds * 4 <= wp.magazine(p, s.cur) ? kRed : kWhite);
-            upload(img, W, H, ww, wh, left ? -x0 : x0);
+            drawTextLines(rt, p, img, W, H, ww, wh, left ? -x0 : x0);
         }
     }
     if (!fallback.empty()) {   // (a translation the font has no letters for)
@@ -3472,6 +3652,7 @@ void Hud::drawRemake(const Frontend::RemakeLayers& L, int ww, int wh)
         splatOld_ = false;
         handId_ = -1;
         partTex_.clear();
+        partKept_.clear();
         animTex_.clear();
     }
     if (!bgProg_) {
@@ -3509,7 +3690,10 @@ void Hud::drawRemake(const Frontend::RemakeLayers& L, int ww, int wh)
     auto rect = [&](int loc, float x, float y, float w, float h) {
         gl::Uniform4f(loc, -1.0f + 2.0f * x / float(ww), 1.0f - 2.0f * (y + h) / float(wh), 2.0f * w / float(ww), 2.0f * h / float(wh));
     };
-    const float pw = float(L.unitsW) * s, ph = float(Frontend::kHeight) * s;
+    float pw = float(L.unitsW) * s, ph = float(Frontend::kHeight) * s;
+    const bool whole = L.fg && std::fabs(pw - float(L.fw)) < 2.0f && std::fabs(ph - float(L.fh)) < 2.0f;
+    if (whole)   // (the layers as large as the picture: pixel on pixel, not filtered)
+        pw = float(L.fw), ph = float(L.fh), x0 = std::floor(x0 + 0.5f), y0 = std::floor(y0 + 0.5f);
     gl::PixelStorei(gl::UNPACK_ALIGNMENT, 1);
     gl::ActiveTexture(gl::TEXTURE0);
     // the backdrop: its source uploaded when it changes (the hall once); liveattract: the live attract's texture as it is
@@ -3536,7 +3720,8 @@ void Hud::drawRemake(const Frontend::RemakeLayers& L, int ww, int wh)
     gl::BlendEquation(gl::FUNC_ADD);
     gl::BindSampler(0, 0);
     gl::UseProgram(bgProg_);
-    rect(uBgRect_, x0, y0, pw, ph);
+    if (whole) rect(uBgRect_, 0.0f, 0.0f, float(ww), float(wh));   // (to the last row)
+    else rect(uBgRect_, x0, y0, pw, ph);
     gl::Uniform3f(uBgMul_, L.mul[0], L.mul[1], L.mul[2]);
     gl::Uniform3f(uBgAdd_, L.add[0], L.add[1], L.add[2]);
     gl::Uniform1f(uBgFade_, L.fade);
@@ -3565,8 +3750,15 @@ void Hud::drawRemake(const Frontend::RemakeLayers& L, int ww, int wh)
         premultiply(rgba, size_t(w) * size_t(h), premul_, false);
         gl::BindTexture(gl::TEXTURE_2D, tex);
         gl::TexImage2D(gl::TEXTURE_2D, 0, gl::RGBA8, w, h, 0, gl::RGBA, gl::UNSIGNED_BYTE, premul_.data());
+#ifdef __vita__
+        // vita: no smaller levels: vitaGL makes them wrong for a texture of an odd width (its rows' length is taken after
+        // the width is cut to an even one), and the picture, a little smaller than the layer, mixed them in: the parts of
+        // the button under the hand showed as a broken texture
+        texParams(false);
+#else
         gl::GenerateMipmap(gl::TEXTURE_2D);   // (a window smaller than the layer: smooth, not shimmering)
         texParams(true);
+#endif
         remakeUploadBytes += size_t(w) * size_t(h) * 4;
     };
     const double now = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now().time_since_epoch()).count();
@@ -3596,7 +3788,9 @@ void Hud::drawRemake(const Frontend::RemakeLayers& L, int ww, int wh)
             gl::BindTexture(gl::TEXTURE_2D, fgTex_);
             gl::PixelStorei(gl::UNPACK_ALIGNMENT, 1);
             gl::TexSubImage2D(gl::TEXTURE_2D, 0, dx0, dy0, sw, sh, gl::RGBA, gl::UNSIGNED_BYTE, premul_.data());
+#ifndef __vita__
             gl::GenerateMipmap(gl::TEXTURE_2D);
+#endif
             remakeUploadBytes += premul_.size();
             maskUpdate(fgMask_, *L.fg, L.fw, L.fh, dx0, dy0, dx1, dy1);
         } else {
@@ -3688,21 +3882,28 @@ void Hud::drawRemake(const Frontend::RemakeLayers& L, int ww, int wh)
     // the focus / hover / help parts over it (small: uploaded when they change)
     if (L.parts && L.fw > 0 && L.fh > 0) {
         const std::vector<Frontend::RemakeLayers::Part>& parts = *L.parts;
-        while (partTex_.size() < parts.size()) {
-            unsigned t = 0;
-            gl::GenTextures(1, &t);
-            partTex_.push_back(t);
+        ++partFrame_;
+        for (const Frontend::RemakeLayers::Part& p : parts) {
+            PartTex& k = partKept_[p.id];
+            if (!k.tex) {
+                gl::GenTextures(1, &k.tex);
+                upload(k.tex, *p.px, p.w, p.h);
+            }
+            k.used = partFrame_;
         }
-        if (L.partsGen != partsGen_) {
-            partsGen_ = L.partsGen;
-            for (size_t i = 0; i < parts.size(); ++i)
-                upload(partTex_[i], parts[i].rgba, parts[i].w, parts[i].h);
+        while (partKept_.size() > 48) {   // (the one unused for the longest; never one of this frame)
+            auto old = partKept_.begin();
+            for (auto it = partKept_.begin(); it != partKept_.end(); ++it)
+                if (it->second.used < old->second.used) old = it;
+            if (old->second.used == partFrame_) break;
+            gl::DeleteTextures(1, &old->second.tex);
+            partKept_.erase(old);
         }
         const float kx = pw / float(L.fw), ky = ph / float(L.fh);
         gl::Uniform1f(uFgAlpha_, show);
         for (size_t i = 0; i < parts.size(); ++i) {
             const Frontend::RemakeLayers::Part& p = parts[i];
-            gl::BindTexture(gl::TEXTURE_2D, partTex_[i]);
+            gl::BindTexture(gl::TEXTURE_2D, partKept_[p.id].tex);
             rect(uFgRect_, x0 + float(p.x0) * kx, y0 + float(p.y0) * ky, float(p.w) * kx, float(p.h) * ky);
             gl::DrawArrays(gl::TRIANGLE_STRIP, 0, 4);
         }

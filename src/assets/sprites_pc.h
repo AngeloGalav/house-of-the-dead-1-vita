@@ -44,11 +44,15 @@ public:
     std::vector<uint8_t> image(int id) const;
     // the PC's grey look (pcpolish3): while set, the pages through BROWN.TBL / BROWN.PAL (as the textures)
     void setBrown(bool on) { brown_ = on && !brownPages_.empty(); }
+    bool brown() const { return brown_; }
     // pmfix2: a picture of ours under a sprite ID past the PC's (the PC Mode extras' portraits, made from the models at
     // first launch): w x h RGBA (alpha 0: not drawn), drawn with its top-left at (x + ox, y + oy); kept over load()
     void addImage(int id, int w, int h, std::vector<uint8_t> rgba, int ox = 0, int oy = 0);
     // the top-left of sprite id's pieces (0, 0 when unknown): where a picture standing in for it goes
     void origin(int id, int& ox, int& oy) const;
+    // everything draw() puts down for sprite id, as one w x h RGBA picture with its top-left at (ox, oy) from where it is
+    // drawn (GPU sprites, Hud::drawPcOps); empty when there is nothing
+    std::vector<uint8_t> whole(int id, int& ox, int& oy, int& w, int& h) const;
     // pchotfix: sprite id has pieces and every one of their pages was read (false: not drawn, or only in part: another
     // version of SPR.RBH / BIGGER.VMC, or a damaged one)
     bool drawable(int id) const;

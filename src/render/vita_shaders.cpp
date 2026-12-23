@@ -200,7 +200,7 @@ const char* kGalleryFs = CG_HELPERS
 // they are rounded back (ri) where they are used.
 
 const char* const kWorldVsNeedles[] = {"uniform usampler2D uPalAnim;", "uniform int uSortItem;", nullptr};
-const char* const kWorldAttribs[] = {"aPos", "aUV", "aNrm", "aRect", "aFlagsLayer", "aColor", "aPal", "aLodCoef", nullptr};
+const char* const kWorldAttribs[] = {"aPos", "aUV", "aNrm", "aRect", "aFlagsLayer", "aColor", "aPal", "aLodCoef", "aPlane", nullptr};
 const char* kWorldVs = CG_HELPERS
     "int pal16(sampler2D s, int i)\n"
     "{\n"
@@ -208,7 +208,7 @@ const char* kWorldVs = CG_HELPERS
     "    return ri(t.r * 255.0) + ri(t.a * 255.0) * 256;\n"
     "}\n"
     "void main(float3 aPos, float2 aUV, float3 aNrm, float4 aRect, float2 aFlagsLayer, float4 aColor, float aPal,\n"
-    "    float aLodCoef,\n"
+    "    float aLodCoef, float aPlane,\n"
     "    uniform sampler2D uPalAnim, uniform sampler2D uSetPal, uniform float uShading, uniform float uGrey,\n"
     "    uniform float4x4 uViewProj, uniform float3 uOffset, uniform float3x3 uRot, uniform float2 uUVScroll,\n"
     "    uniform float uDepthBias, uniform float3 uCamPos, uniform float uFloorY, uniform float uFloorPull,\n"
@@ -531,25 +531,38 @@ const char* kWorldFs = CG_HELPERS
 // alone 1 ms: the cost is the fragment program's length. The lean pair works out in the vertex program what is the same
 // over a polygon (the light, the flags, the colour table rows, the texture's place in the atlas and its repeat; arcade
 // back faces dropped there, every vertex of a polygon has the polygon's normal), so the fragment program has floats and
-// five texture reads. It keeps the arcade's nearest shade, the luma and colour tables, the simple light, the gamma and
-// the fade; it leaves out the filter, the colour ramp, the grey / sepia look and
-// Rainbow Blood. (2026-12-22: Model 2's light table and specular are in, worked out in the vertex program.)
+// three texture reads. It keeps the arcade's nearest shade, the luma and colour tables, the simple light, the gamma and
+// the fade; it leaves out the filter, the colour ramp and Rainbow Blood. (2026-12-22: Model 2's light table and specular are in, worked out in the vertex program.)
 // Per pixel, for a textured arcade polygon: the texel's place (the repeat or mirror as one period from the vertex
 // program), the packed byte of two shades, then uLuma2 (Renderer's GpuSet::luma2, 512 x 128: x the byte x 2 + which
 // half, y the luma curve) gives the shade's luma and whether it is the see-through 15, so the shade is never unpacked
-// here; the light picks the colour tables' column. The gamma and the fade are one multiply-add (from the uniforms alone,
-// which the GPU works out once a draw).
+// here; then one read of the renderer's colour table (uColTab, 64 x 1040: x the luma times the light, y the palette
+// entry), whose texels have the board's curves, the grey look and the gamma in them; the fade is a multiply.
 // kWorldVs with these extra uniforms, and this end in place of its outputs (leanWorldVs below)
 const char* kWorldLeanVsUniforms =
     "    uniform float uLighting, uniform float3 uLightDir, uniform float uAmbient, uniform float uCull,\n"
     "    uniform float uPcCullSign, uniform float4 uAtlasV, uniform float4 uAtlasInvV,\n"
     "    uniform float uM2Known, uniform float3 uM2Light, uniform float4 uM2Diffuse[8], uniform float4 uM2Ambient[8],\n"
-    "    uniform float4 uM2SpecScale[8], uniform float4 uM2SpecCtl[8], uniform float3 uCamFwd,\n";
+    "    uniform float4 uM2SpecScale[8], uniform float4 uM2SpecCtl[8], uniform float3 uCamFwd,\n"
+    "    uniform float uOverRow,\n";
+const char* kWorldLeanVsColour =
+    "    float tabRow = 0.0;\n"
+    "    if (m2) {\n"
+    "        tabRow = float(sync >= 0 && rainbow != 0 && rainbow != 3 && pal == 1023 ? sync : pal);\n"
+    "        if (uOverRow > 0.5 && pal == 583) tabRow = uOverRow;\n"
+    "    } else if (pal < 1024) {\n"
+    "        int p = pal16(uPalAnim, pal);\n"
+    "        if ((p & 0x8000) != 0) col.rgb = float3(float(p & 31), float((p >> 5) & 31), float((p >> 10) & 31));\n"
+    "    }\n";
 const char* kWorldLeanVsTail =
     "    oPos = pos;\n"
     "    float nn = dot(nrm, nrm);\n"
     "    float lf = uLighting > 0.5 && nn >= 0.01 ? uAmbient + (1.0 - uAmbient) * abs(dot(nrm, uLightDir)) * rsqrt(nn) : 1.0;\n"
-    "    float facing = dot(nrm, world - uCamPos);\n"
+    // which side of the polygon the camera is on, from one point of its plane (arcade: aPlane, its first corner along the
+    // normal, assets/arcade_loader.cpp), so its corners get the same answer. From each corner's own place they disagreed now and then (a
+    // polygon seen edge-on, by the rounding; one of a generated skin, bent by its moved corners), and a triangle with one
+    // corner dropped was stretched to the screen's middle for a frame
+    "    float facing = dot(nrm, (m2 ? mul(aNrm * aPlane, uRot) + uOffset : world) - uCamPos);\n"
     "    bool cull = uCull > 0.5 && (fl & 32) == 0 && (m2 ? facing : uPcCullSign * facing) < 0.0;\n"
     "    if (cull && m2) oPos = float4(0.0, 0.0, -2.0, 1.0);\n"
     // Model 2's light table (MAME geo_parse_*, as kWorldFs has it per pixel): every vertex of a polygon has the
@@ -587,25 +600,24 @@ const char* kWorldLeanVsTail =
     // (the light + 0.01: a whole number times the shade's luma must not fall under it by the interpolation's rounding)
     "    vUvFl = float4(aUV + uUVScroll, period);\n"
     "    vRect = float4(1.0 / max(period, float2(1.0)), sz);\n"
-    "    vColor = float4((floor(col.r + 0.5) + 0.5) / 96.0, (32.0 + floor(col.g + 0.5) + 0.5) / 96.0,\n"
-    "                    (64.0 + floor(col.b + 0.5) + 0.5) / 96.0, (floor(col.w + 0.5) + 0.5) / 128.0);\n"
+    "    vColor = float4((tabRow + 0.5) / 1040.0, 0.0, 0.0, (floor(col.w + 0.5) + 0.5) / 128.0);\n"
     "    vWorldLod = float4(m2 ? (tile + float2(0.0, sheetOff.y) + 0.5) * uAtlasInvV.xy : tile * uAtlasInvV.xy, sheetOff.x,\n"
-    "                       textured ? (luma + 0.01) / 256.0 : (b0 + 0.5) / 256.0);\n"
+    "                       textured ? (luma + 0.01) * (255.0 / 16384.0) : (b0 + 0.5) / 64.0);\n"
     "    vNrmPal = float4(textured ? 1.0 : 0.0, (fl & 8) != 0 ? 1.0 : 0.0, (fl & 16) != 0 ? 1.0 : 0.0,\n"
     "                     (fl & 64) != 0 ? 127.0 / 255.0 : 1.0);\n"
     "    vRainW = float4(col.rgb / 255.0, cull && !m2 ? 1.0 : 0.0);\n"
     "}\n";
 // (no "row", "column" or other words of the console's Cg as names: "row" stopped one compiling)
 // the lean vertex program's outputs: TEXCOORD0 uv, the repeat's period; 1 one over the period, the texture's size;
-// 2 the colour table rows (r, g, b) and the luma curve's row, as texture y; 3 the texture's start in the atlas (atlas
+// 2 the colour table's row and the luma curve's row (x, w), as texture y; 3 the texture's start in the atlas (atlas
 // 0..1; arcade: the texel's centre, its sheet's y offset in), the sheet's x offset (texels, before the halving), the
-// light / 256 (untextured: the colour tables' column); 4 textured, see-through 15, checker, the alpha; 5 the PC colour,
+// light x 255 / 16384 (untextured: the colour tables' column); 4 textured, see-through 15, checker, the alpha; 5 the PC colour,
 // a PC back face
 const char* kWorldLeanFs =
     "float4 main(float4 v0 : TEXCOORD0, float4 v1 : TEXCOORD1, float4 v2 : TEXCOORD2, float4 v3 : TEXCOORD3,\n"
     "    float4 v4 : TEXCOORD4, float4 v5 : TEXCOORD5, float4 wpos : WPOS,\n"
-    "    uniform float uShading, uniform sampler2D uLayers, uniform sampler2D uLuma2, uniform sampler2D uXlat,\n"
-    "    uniform float uM2Gamma, uniform float uM2Black, uniform float uClampUV, uniform float uFade,\n"
+    "    uniform float uShading, uniform sampler2D uLayers, uniform sampler2D uLuma2, uniform sampler2D uColTab,\n"
+    "    uniform float uClampUV, uniform float uFade,\n"
     "    uniform float4 vglAtlas, uniform float4 vglAtlasInv) : COLOR\n"
     "{\n"
     "    if (v4.z > 0.5 && frac((floor(wpos.x) + floor(wpos.y)) * 0.5) > 0.25) discard;\n"
@@ -621,13 +633,11 @@ const char* kWorldLeanFs =
     "            float pk = tex2D(uLayers, v3.xy + float2(hx, m.y) * vglAtlasInv.xy).r;\n"
     "            float4 L = tex2D(uLuma2, float2(pk * (510.0 / 512.0) + (qx - 2.0 * hx + 0.5) / 512.0, v2.w));\n"
     "            if (v4.y > 0.5 && L.g > 0.5) discard;\n"
-    "            bx = (min(floor(floor(L.r * 255.0 + 0.5) * v3.w), 63.0) + 0.5) / 256.0;\n"
+    // (the shade's luma, 0-63, times the light / 256: under 63 always; the table's nearest texel is its floor)
+    "            bx = L.r * v3.w;\n"
     "        }\n"
-    "        o = float4(tex2D(uXlat, float2(bx, v2.x)).r, tex2D(uXlat, float2(bx, v2.y)).r, tex2D(uXlat, float2(bx, v2.z)).r, 1.0);\n"
-    // the gamma (0 none, 1 MAME's max(v - 64, 0) x 255 / 191, 2 Video > Black Level's) and the fade: max(v k - c, 0)
-    "        float blk = uM2Gamma > 1.5 ? uM2Black : 64.0;\n"
-    "        float k = uM2Gamma > 0.5 ? 255.0 / (255.0 - blk) : 1.0, c0 = uM2Gamma > 0.5 ? blk / (255.0 - blk) : 0.0;\n"
-    "        o.rgb = max(o.rgb * (k * uFade) - c0 * uFade, 0.0);\n"
+    // (Renderer::colourTable: the base colour's curves at this light, the grey look, the gamma)
+    "        o = float4(tex2D(uColTab, float2(bx, v2.x)).rgb * uFade, 1.0);\n"
     "    } else {\n"
     "        if (v5.w > 0.5) discard;\n"
     "        float3 c = v5.rgb;\n"
@@ -643,6 +653,127 @@ const char* kWorldLeanFs =
     "    return o;\n"
     "}\n";
 
+// ---- the arcade polygons' own pair (Renderer::drawArc) -------------------------------------------------------------
+// What the lean pair above does for a Model 2 polygon, with everything that is the same over a polygon or an object
+// taken out: the polygons' parts are in a vertex of their own (Renderer::ArcVertex, made when a model is sent), the
+// objects' are worked out on the CPU (uI, Renderer::drawArc), and the shades come from the GPU's own 4-bit palette
+// textures (render/gl_vita.cpp boundAsP4), not taken out of their byte here. The GPU's time was the frame's limit on the
+// console, and it went with the programs' length.
+//   aUV     the texture coordinates in repeats (a mirrored texture: one there and back)
+//   aRect   the texture's first texel in the atlas; the repeat (texels)
+//   aBits   1 mirrored / 2 not, across and down; the coplanar layer 0-3; double-sided
+//   aCol    the light parameter 0-31; the luma curve (128: none, the light alone); 1 textured; 1 see-through 15 + 2 checker
+//   uI      see Renderer::drawArc
+const char* const kArcVsNeedles[] = {"//vita: arcade vs", nullptr};
+const char* const kArcFsNeedles[] = {"//vita: arcade fs", nullptr};
+const char* const kPcFsNeedles[] = {"//vita: pc fs", nullptr};
+const char* const kPcCutNeedles[] = {"//vita: pc cut fs", nullptr};
+const char* const kArcCutNeedles[] = {"//vita: arcade cut fs", nullptr};
+const char* const kArcAttribs[] = {"aPos", "aUV", "aNrm", "aRect", "aBits", "aCol", "aPal", "aPlane", nullptr};
+const char* kArcVs =
+    "void main(float3 aPos, float2 aUV, float3 aNrm, float4 aRect, float4 aBits, float4 aCol, float aPal, float aPlane,\n"
+    "    uniform float4 uI[20], uniform float4 uM2[32],\n"
+    "    out float4 oPos : POSITION, out float4 v0 : TEXCOORD0, out float4 v1 : TEXCOORD1, out float4 v2 : TEXCOORD2)\n"
+    "{\n"
+    "    float4 p = float4(aPos, 1.0);\n"
+    "    float4 pos = float4(dot(uI[0], p), dot(uI[1], p), dot(uI[2], p), dot(uI[3], p));\n"
+    "    float3 nrm = float3(dot(uI[7].xyz, aNrm), dot(uI[8].xyz, aNrm), dot(uI[9].xyz, aNrm));\n"
+    // (a squashed object, the shadows: the normal's length is not the polygon's)
+    "    if (uI[7].w > 0.0) {\n"
+    "        float nn = dot(nrm, nrm);\n"
+    "        nrm = nn > uI[7].w ? nrm * rsqrt(nn) : float3(0.0, 0.0, 0.0);\n"
+    "    }\n"
+    "    float3 on = aNrm * aPlane;\n"
+    "    float facing = dot(nrm, float3(dot(uI[4].xyz, on), dot(uI[5].xyz, on), dot(uI[6].xyz, on)) + uI[10].xyz);\n"
+    // nearer or farther along the line of sight: the coplanar layers, the floor's objects, a push. A point moved
+    // toward the eye to k of its way has the depth z + c (1 / k - 1), c the eye's own clip z
+    "    float layer = aBits.z;\n"
+    "    float dist = max(length(pos.xyw * uI[11].xyz), 0.000001);\n"
+    "    float pull = 0.0;\n"
+    "    if (uI[13].x > 0.5) {\n"
+    "        float wy = dot(uI[5], p) + uI[10].w;\n"
+    "        float low = uI[13].y + 3.0;\n"
+    "        if (wy < low || uI[13].x > 2.5) {\n"
+    "            float w = uI[13].x > 2.5 ? 1.0 : clamp((low - wy) / 1.5, 0.0, 1.0);\n"
+    "            pull = min(uI[13].z / max(abs(dot(uI[5], p)) / dist, 0.1), uI[13].w) * w;\n"
+    "        } else if (uI[13].x > 1.5) {\n"
+    "            float nn = dot(nrm, nrm);\n"
+    "            if (nn > 0.000001) pull = min(0.3 / max(abs(facing) * rsqrt(nn) / dist, 0.1), 3.0);\n"
+    "        }\n"
+    "    }\n"
+    "    pull += layer * uI[11].w - uI[12].x;\n"
+    "    float k = 1.0 - min(pull, dist * 0.5) / dist;\n"
+    "    pos.z += uI[12].y * (1.0 / k - 1.0) - (uI[12].z + layer * uI[12].w) * pos.w;\n"
+    "    if (facing < 0.0 && aBits.w < uI[19].x) pos = float4(0.0, 0.0, -2.0, 1.0);\n"
+    "    oPos = pos;\n"
+    // Model 2's light table (MAME geo_parse_*); every corner has the polygon's normal
+    "    float luma;\n"
+    "    if (uI[15].w > 0.5) {\n"
+    "        float4 par = uM2[int(aCol.x)];\n"
+    "        float dotl = dot(nrm, uI[15].xyz);\n"
+    "        float l = dotl * facing < 0.0 ? 0.0 : abs(dotl);\n"
+    "        float s = max(2.0 * dotl * dot(nrm, uI[16].xyz) - uI[16].w, 0.0);\n"
+    "        s = par.w > 1.5 ? s * s : s;\n"
+    "        s = par.w > 3.5 ? s * s : s;\n"
+    "        s = par.w > 7.5 ? s * s : s;\n"
+    "        luma = floor(clamp(l * par.x + par.y + s * par.z, 0.0, 255.0));\n"
+    "    } else {\n"
+    "        float nn = dot(nrm, nrm);\n"
+    "        luma = nn > 0.01 ? 255.0 * (uI[17].w + (1.0 - uI[17].w) * abs(dot(nrm, uI[17].xyz)) * rsqrt(nn)) : 255.0;\n"
+    "    }\n"
+    "    float pal = aPal;\n"
+    "    float4 col = aCol;\n"
+    // (each one's own row when nothing takes its place: with "&& uI[19].y > 0.5" here every polygon of entry 583 was
+    // drawn with row 0 on the console, black: Chapter 1's ground, the prologue's room 0xA71, Curien's shins)
+    "    if (abs(aPal - 1023.0) < 0.5) pal = uI[14].w;\n"
+    "    if (abs(aPal - 583.0) < 0.5) pal = uI[19].y;\n"
+    // (the one colour last: an entry above is the polygon's, not that colour's, see arcItem)
+    "    if (uI[14].z >= 0.0) { pal = uI[14].z; col = float4(aCol.x, 128.0, 0.0, 0.0); }\n"
+    // (the light + 0.01: a whole number times the shade's luma must not fall under it by the interpolation's rounding)
+    "    float light = col.z > 0.5 ? (luma + 0.01) * (255.0 / 16384.0) : (floor(luma / 4.0) + 0.5) / 64.0;\n"
+    "    v0 = float4(aUV + uI[14].xy / aRect.zw, aRect.xy * uI[18].xy);\n"
+    // the repeat read back from its end where it is mirrored; where it is not, that end is past it (less a hair: the
+    // rounding must not reach the next texel)
+    "    v1 = float4(aRect.zw, aRect.zw * aBits.xy - (aBits.xy - 1.0) / 64.0) * uI[18].xyxy;\n"
+    "    v2 = float4((pal + 0.5) / 1040.0, (col.y + 0.5) / 129.0, light, col.w - 0.5);\n"
+    "}\n";
+// the texel, its luma by the polygon's curve, and the finished colour (Renderer::colourTable) at that light
+#define ARC_FS_HEAD \
+    "float4 main(float4 v0 : TEXCOORD0, float4 v1 : TEXCOORD1, float4 v2 : TEXCOORD2,"
+#define ARC_FS_BODY \
+    "    uniform sampler2D uLayers, uniform sampler2D uLumaT, uniform sampler2D uColTab, uniform float uFade) : COLOR\n" \
+    "{\n" \
+    "    float2 q = frac(v0.xy) * v1.xy;\n" \
+    "    float4 t = tex2D(uLayers, v0.zw + min(q, v1.zw - q));\n"
+#define ARC_FS_END \
+    "    float l = tex2D(uLumaT, float2(t.r, v2.y)).r;\n" \
+    "    return float4(tex2D(uColTab, float2(l * v2.z, v2.x)).rgb * uFade, 1.0);\n" \
+    "}\n"
+const char* kArcFs = ARC_FS_HEAD "\n" ARC_FS_BODY ARC_FS_END;
+// (v2.w: -0.5 none, 0.5 the shade 15 see-through, 1.5 the checker, 2.5 both; the palette's alpha is 0 for the shade 15)
+const char* kArcCutFs = ARC_FS_HEAD " float4 wpos : WPOS,\n" ARC_FS_BODY
+    "    if (v2.w > 1.0) {\n"
+    "        if (frac((floor(wpos.x) + floor(wpos.y)) * 0.5) > 0.25) discard;\n"
+    "        if (v2.w > 2.0 && t.a < 0.5) discard;\n"
+    "    } else {\n"
+    "        if (t.a < v2.w) discard;\n"
+    "    }\n"
+    ARC_FS_END;
+// the PC release's polygons, with kArcVs (Renderer::pcVertices): a texel of its page, point-sampled as the 1998 game's; the
+// fade is its alpha (Renderer::draw blends the fading ones). The untextured ones' colours are a page of their own
+const char* kPcFs =
+    "float4 main(float4 v0 : TEXCOORD0, float4 v1 : TEXCOORD1, uniform sampler2D uLayers, uniform float uFade) : COLOR\n"
+    "{\n"
+    "    return float4(tex2D(uLayers, v0.zw + frac(v0.xy) * v1.xy).rgb, uFade);\n"
+    "}\n";
+const char* kPcCutFs =
+    "float4 main(float4 v0 : TEXCOORD0, float4 v1 : TEXCOORD1, uniform sampler2D uLayers, uniform float uFade) : COLOR\n"
+    "{\n"
+    "    float4 t = tex2D(uLayers, v0.zw + frac(v0.xy) * v1.xy);\n"
+    "    if (t.a < 0.5) discard;\n"
+    "    return float4(t.rgb, uFade);\n"
+    "}\n";
+
 // wfs_flat.txt: the polygons' colour alone (no texture): what the GPU takes for the world without its fragment work
 const char* kWorldFlatFs =
     "float4 main(float4 vColor : TEXCOORD2) : COLOR { return float4(frac(vColor.rgb / 32.0) * 0.8 + 0.1, 1.0); }\n";
@@ -656,6 +787,10 @@ std::string leanWorldVs()
     const size_t tail = vs.find("    oPos = pos;\n");
     if (sig == std::string::npos || tail == std::string::npos || tail < sig) return std::string();
     vs.replace(tail, std::string::npos, kWorldLeanVsTail);
+    // the arcade polygons' colours: a row of the renderer's table (uColTab) in place of the palettes' reads
+    const size_t p0 = vs.find("    if (pal < 1024) {\n"), p1 = vs.find("    float3 rain = float3(1.0);\n");
+    if (p0 == std::string::npos || p1 == std::string::npos || p1 < p0) return std::string();
+    vs.replace(p0, p1 - p0, kWorldLeanVsColour);
     vs.insert(sig, kWorldLeanVsUniforms);
     return vs;
 }
@@ -684,6 +819,11 @@ const std::vector<CgShader>& cgShaders()
 {
     // the most specific first (a source is matched to the first whose needles are all in it)
     static const std::vector<CgShader> list = {
+        {"arcade vs", false, kArcVsNeedles, kArcVs, kArcAttribs},
+        {"arcade fs", true, kArcFsNeedles, kArcFs, nullptr},
+        {"arcade cut fs", true, kArcCutNeedles, kArcCutFs, nullptr},
+        {"pc fs", true, kPcFsNeedles, kPcFs, nullptr},
+        {"pc cut fs", true, kPcCutNeedles, kPcCutFs, nullptr},
         {"world vs", false, kWorldVsNeedles, kWorldVs, kWorldAttribs},
         {"world fs", true, kWorldFsNeedles, kWorldFs, nullptr},
         {"hud vs", false, kHudVsNeedles, kHudVs, kVidAttribs},

@@ -10,6 +10,10 @@
 
 #include <algorithm>
 #include <array>
+#include <new>
+#ifdef __vita__
+#include <malloc.h>
+#endif
 #include <cstdio>
 #include <cstdlib>
 #include <cmath>
@@ -322,6 +326,19 @@ static int entryChapter(const GalleryEntry& e)
     return force ? std::clamp(std::atoi(force), 0, 3) : e.chapter;
 }
 
+// vita (docs/vita.md): one chapter of one source in memory at a time and only the creatures' models of it (two chapters
+// with their worlds, or the arcade's beside the PC's, are more than the console has): the plain backdrops alone.
+// HOTD_GALLERY_LEAN=1: the same elsewhere (testing)
+static bool lean()
+{
+#ifdef __vita__
+    return true;
+#else
+    static const bool on = std::getenv("HOTD_GALLERY_LEAN") != nullptr;
+    return on;
+#endif
+}
+
 int galleryBackgroundCount() { return kBackdropCount; }
 const char* galleryBackgroundName(int b) { return kBackdrops[std::clamp(b, 0, kBackdropCount - 1)].name; }
 
@@ -480,6 +497,8 @@ bool Gallery::open(const Paths& p, std::string& err)
         pc_ = std::make_unique<PcSource>(PcConfig{p.pc, pcBlood_});
         if (!pc_->available()) pc_.reset();
     }
+    if (arcade_) arcade_->modelsOnly = lean();
+    if (pc_) pc_->modelsOnly = lean();
     if (!arcade_ && !pc_) {
         err = "no model source";
         return false;
@@ -547,6 +566,12 @@ const StageData* Gallery::stage(Source s, int chapter)
     if (failed_.count(key)) return nullptr;
     AssetSource* src = s == Source::Arcade ? static_cast<AssetSource*>(arcade_.get()) : static_cast<AssetSource*>(pc_.get());
     if (!src) return nullptr;
+    if (lean()) {   // (the one held before it goes first)
+        for (auto& [k, st] : stages_)
+            if (st) renderer_.release(*st);
+        stages_.clear();
+        xlatRows_.clear();
+    }
     // every entry of this chapter at once (one stage load per chapter and source)
     std::vector<uint32_t> ids;
     std::vector<ArcadeSource::SkinRequest> skins;
@@ -567,14 +592,14 @@ const StageData* Gallery::stage(Source s, int chapter)
         }
     // pmfix2: the PC Mode extras without an entry of their own (Researcher (5) / (6), Dr. Curien (Dead): makePortrait)
     for (int t : {22, 49, 78})
-        if (t < anim_.typeCount()) {
+        if (t < anim_.typeCount() && !lean()) {
             for (const SkeletonNode& n : anim_.skeleton(t).nodes)
                 if (n.model) ids.push_back(n.model);
             ArcadeSource::Skin sk;
             if (s == Source::Arcade && arcade_->skinInfo(t, sk, 0)) skins.push_back({kSkinKey + uint32_t(t), t, 0});
         }
     for (const Backdrop& b : kBackdrops)   // the skies of this chapter
-        if (b.chapter == chapter)
+        if (b.chapter == chapter && !lean())
             for (uint32_t id : b.ids) ids.push_back(id);
     // gallery blood: the blood burst's and the drip's frames (blood_burst 0x44EF0: 7..0x23; blood_drip 0x44E70: 0x46B..0x4A3)
     for (uint32_t id = kBurstFirst; id <= kBurstLast; ++id) ids.push_back(id);
@@ -582,8 +607,24 @@ const StageData* Gallery::stage(Source s, int chapter)
     src->requestModels(chapter, ids);
     if (s == Source::Arcade) arcade_->requestSkins(chapter, skins);
     const uint64_t t0 = SDL_GetTicks();
+#ifdef __vita__
+    {   // (the log: the memory it starts with, and the largest piece there is)
+        size_t most = 64;
+        void* p = nullptr;
+        for (; most > 0 && !(p = std::malloc(most << 20)); --most) {}
+        std::free(p);
+        const struct mallinfo mi = mallinfo();
+        SDL_Log("gallery: memory before the load: %u MB used, %u MB free in pieces, the largest to be had %u MB",
+                unsigned(mi.uordblks >> 20), unsigned(mi.fordblks >> 20), unsigned(most));
+    }
+#endif
     std::string err;
-    std::unique_ptr<StageData> sd = src->loadStage(chapter, err);
+    std::unique_ptr<StageData> sd;
+    try {
+        sd = src->loadStage(chapter, err);
+    } catch (const std::bad_alloc&) {
+        err = "not enough memory";
+    }
     if (!sd) {
         SDL_Log("gallery: %s Chapter %d: %s", sourceName(s), chapter + 1, err.c_str());
         failed_.insert(key);
@@ -606,6 +647,7 @@ void Gallery::select(int i)
 {
     const int n = count();
     index_ = ((i % n) + n) % n;
+    if (lean()) failed_.clear();   // (a chapter there was no memory for: tried again with the next entry)
     lastInCategory_[size_t(category())] = index_;
     pick();
     damageInit();   // (gallery dismemberment: the type's tables, every part whole; not in pick: the portraits pick others)
@@ -675,7 +717,9 @@ void Gallery::selectCategory(int c)
 
 void Gallery::cycleBackground(int dir)
 {
-    background = ((background + dir) % kBackdropCount + kBackdropCount) % kBackdropCount;
+    do
+        background = ((background + dir) % kBackdropCount + kBackdropCount) % kBackdropCount;
+    while (lean() && dir != 0 && kBackdrops[background].chapter >= 0);
 }
 
 void Gallery::setSource(Source s)
@@ -1083,6 +1127,7 @@ void Gallery::makeThumbs(int ww, int wh, int category, int most)
     const auto& es = galleryEntries();
     for (int i = 0; i < int(es.size()) && most > 0; ++i) {
         if (es[size_t(i)].category != category || thumbs_.count({int(source_), i})) continue;
+        if (lean() && !stages_.count({int(source_), entryChapter(es[size_t(i)])})) continue;   // (only the chapter held)
         --most;
         // the entry as the window shows it at first (its front, the first motion's first frame), the view kept
         const int keepIndex = index_, keepMotion = motion_, keepBg = background, keepLight = light;
@@ -1719,7 +1764,7 @@ void Gallery::draw(int ww, int wh, int x, int y, int w, int h, float lift, const
             const uint32_t last = x.kind == 0 ? kBurstLast - kBurstFirst : kDripLast - kDripFirst;
             return tick_ - x.start > float(last) + 1.0f || tick_ < x.start || (x.kind == 0 && size_t(x.node) >= scratch_.size());
         }), fx_.end());
-        const StageData* arcadeSd = hasSource(Source::Arcade) ? stage(Source::Arcade, chapter) : nullptr;
+        const StageData* arcadeSd = lean() ? nullptr : hasSource(Source::Arcade) ? stage(Source::Arcade, chapter) : nullptr;
         fxPlacements_.reserve(fx_.size());
         for (const Fx& fx : fx_) {
             const uint32_t id = (fx.kind == 0 ? kBurstFirst : kDripFirst) + uint32_t(tick_ - fx.start);
@@ -1793,7 +1838,9 @@ void Gallery::draw(int ww, int wh, int x, int y, int w, int h, float lift, const
     // no depth writes, as the viewer and the game draw them), from the shown source when it has the sky model, else
     // the arcade's
     static const Backdrop kKey{"(portrait)", -1, 0, {0, 0}, 0, {1, 0, 1}};   // makeThumbs: the key colour round it
-    const Backdrop& bg = thumbMode_ ? kKey : roomDebug() ? gRoomDebug : kBackdrops[std::clamp(background, 0, kBackdropCount - 1)];
+    const Backdrop& bg = thumbMode_ ? kKey : roomDebug() ? gRoomDebug
+                       : lean() && kBackdrops[std::clamp(background, 0, kBackdropCount - 1)].chapter >= 0 ? kBackdrops[0]
+                       : kBackdrops[std::clamp(background, 0, kBackdropCount - 1)];
     std::copy_n(bg.chapter < 0 ? bg.rgb : kBackdrops[0].rgb, 3, opt_.clear);
     // gallery3: the plain backgrounds drawn lit, with the floor shadow (the frame then keeps them: depth cleared only)
     gl::Enable(gl::SCISSOR_TEST);

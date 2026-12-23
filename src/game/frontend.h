@@ -122,7 +122,7 @@ public:
     bool remakeScreen() const { return sc_ > 1; }
     // blood2 (the GPU menu): the window's height in pixels: a Remake screen's widgets / splatter are drawn at
     // min(it, 1440) lines (2.0 .. 3.0 pixels a unit, in quarters; at least the old 960)
-    void setOutputHeight(int h);
+    void setOutputHeight(int h, int w = 0);
     // blood2: a Remake screen as layers for the GPU (Hud::drawRemake): render() then only updates them (no picture in
     // the canvas). Off (the PNG tools): render() composes them on the CPU as before
     bool gpuLayers = false;
@@ -155,7 +155,11 @@ public:
         // over it: the widgets under the focus / hand and the help line, each a small part at (x0, y0) pixels;
         // partsGen changes when they do
         // (alpha / dx: regallery's anim parts only: drawn at that alpha, moved dx pixels across)
-        struct Part { std::vector<uint8_t> rgba; int x0 = 0, y0 = 0, w = 0, h = 0; float alpha = 1.0f, dx = 0.0f; };
+        struct Part {
+            // (id / px: the parts over the layer, kept between frames: the same id, the same picture: the host keeps its texture)
+            uint64_t id = 0;
+            std::shared_ptr<const std::vector<uint8_t>> px;
+            std::vector<uint8_t> rgba; int x0 = 0, y0 = 0, w = 0, h = 0; float alpha = 1.0f, dx = 0.0f; };
         const std::vector<Part>* parts = nullptr;
         uint64_t partsGen = 0;
         // regallery: the Remake Gallery's own layers: no backdrop (the host drew the Gallery's stage and model first),
@@ -241,6 +245,7 @@ public:
     // level, Options > Co-op; Normal by default), Start (the focus / hand on it: one press of Enter / A / a click) and
     // Back (Escape / B: `back`). The last choice comes from playersGet (launcher.ini players= / p2bot..p4bot) and
     // Start keeps it with playersSet before `go`. playersAsk null or false (online): `go` at once
+    static bool vitaUi();   // on the console; HOTD_VITA_UI=1 on a PC (--frontend-shot)
     void askPlayers(const std::string& mode, std::function<void()> go, std::function<void()> back);
     void screenPlayers();
     std::function<bool()> playersAsk;
@@ -655,6 +660,8 @@ public:
     // it is built (menu_pages.h menuInGameRows; title: the page's) and the Classic Options screen's note on its game
     // rules (Difficulty, Lives, Continues, Blood Color: from the next game); null / empty: the menus'
     std::function<void(std::vector<Extra>& rows, const std::string& title)> rowsFilter;
+    // (vitaUi) a settings page's rows before they are shown: the ones of a PC out (menu_pages.h menuVitaRows)
+    std::function<void(std::vector<Extra>& rows, const std::string& title)> rowsTrim;
     std::string inGameNote;
     // menufb (user 2026-10-26: "clicking crosshairs takes them to a new page / firing range"): the extras page shows the
     // Firing Range under its rows (the rows: menu_pages.h menuRangeRows; both styles): targets to shoot, every player's
@@ -777,6 +784,7 @@ private:
     int cw_ = kWidth;        // the screen's width in menu units (640; a Remake screen: wideW_)
     int sc_ = 1;             // pixels a unit (a Remake screen: 2, its flag; its pixels: ps_)
     float ps_ = 2.0f;        // blood2: a Remake screen's pixels a unit (setOutputHeight)
+    uint64_t partId_ = 0;   // (RemakeLayers::Part::id)
     int rpw() const { return int(std::lround(float(cw_) * ps_)); }
     int rph() const { return int(std::lround(float(kHeight) * ps_)); }
     RemakeLayers layers_;
@@ -996,6 +1004,23 @@ private:
     void drawRTab(Widget& w);
     void drawRRow(Widget& w);
     void drawRPrompt(Widget& w);
+    // the PS Vita's look of the Remake style's pages (frontend_vita.cpp; docs/vita.md): flat and larger, for a 5" screen and
+    // a pad: the draw functions above call these when vitaUi()
+    void vitaMainMenu();
+    void vitaPrompts(Widget* root, bool tabsKeys, std::function<void()> back);
+    void vPanel(Widget& w);
+    void vStrip(Widget& w);
+    void vTab(Widget& w);
+    void vRow(Widget& w);
+    static std::vector<Widget*> rowsOf(Widget* root);   // the settings page's rows
+    void vitaCredits(std::vector<uint8_t>& canvas);   // the start-up's credits card (splash stage 2)
+    std::vector<uint8_t> creditsImg_;
+public:
+    bool vitaLoading(std::vector<uint8_t>& canvas, int& w, int& h, const std::string& name, const std::vector<std::string>& hints);
+private:
+    void vPrompt(Widget& w);
+    void vFill(float x, float y, float w, float h, uint32_t rgb, float a0, float a1);   // (a0 .. a1: left to right)
+    static std::string vitaWords(std::string s);   // a help line without the keyboard's and the mouse's words
     void drawRPanel(Widget& w);       // the root: background + torn panel (w.user: 0 main menu, 1 settings, 2 question)
     void drawRLabel(Widget& w);       // a heading / title / help text (w.user: colour, w.h: size)
     void drawRArrow(Widget& w);       // the settings rows' scroll arrows (w.user: 0 up, 1 down)

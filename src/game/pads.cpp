@@ -8,6 +8,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdlib>
 #include <cstring>
 
 namespace hotd::game {
@@ -55,6 +56,17 @@ constexpr uint64_t kClickNs = 150000000ull;
 // a trigger pull is the light gun's off-screen reload (padfix: the sticks too; it stays there, no recentre)
 constexpr float kMargin = 0.05f;
 
+// vita: the console's own buttons (HOTD_VITA_UI=1: the same on a PC, to test them with a pad there)
+bool vitaPads()
+{
+#ifdef __vita__
+    return true;
+#else
+    static const bool on = std::getenv("HOTD_VITA_UI") != nullptr;
+    return on;
+#endif
+}
+
 int playerState(const Runtime& rt, int p) { return int32_t(rt.mem.u32(Runtime::player_rec(p))); }   // 4P: seats 3 / 4 too
 int playerLives(const Runtime& rt, int p) { return int32_t(rt.mem.u32(Runtime::player_rec(p) + 0xC)); }
 int gameMode(const Runtime& rt) { return rt.mem.at<int16_t>(G::game_mode); }
@@ -98,6 +110,7 @@ void band(float raw, float& f, float b)
 void Pads::configure(const LaunchConfig& c)
 {
     want[0] = c.p1Input == 2;
+    if (vitaPads()) want[0] = true;   // vita: the console's own buttons are player 1's next to the touch screen's aim (Player 1 Input: Mouse)
     want[1] = c.p2Input == 2;
     want[2] = c.players >= 3 && c.p3Input == 2;   // the 4P mode (docs/coop4.md): players 3 / 4
     want[3] = c.players >= 3 && c.p4Input == 2;
@@ -256,6 +269,9 @@ unsigned Pads::shootMask(const Pad& d) const
 {
     const PadStyle& st = styleSet(d);
     static const unsigned kChosen[6] = {kBR2, kBR2, kBL2, kBR1, kBL1, kBSouth};
+    // vita: Cross shoots, both shoulders reload (press(): every other button does); a Shoot Button chosen in Controls as well
+    if (vitaPads())
+        return st.shoot <= 0 ? kBSouth : kChosen[std::clamp(st.shoot, 0, 5)] | kBSouth;
     return kChosen[std::clamp(st.shoot, 0, 5)] | kBR1 | kBSouth;
 }
 
@@ -705,12 +721,13 @@ bool Pads::event(const SDL_Event& e)
     case SDL_EVENT_GAMEPAD_BUTTON_DOWN:
         if (Pad* d = find(e.gbutton.which); d && weaponShoulders && d->player >= 0 && d->player < kInputPlayers) {
             // weapons (Survival): L1 / d-pad left the previous weapon, R1 / d-pad right the next
+            // (vita: the d-pad only: L and R reload there, as in every other mode)
             const int b = e.gbutton.button;
-            if (b == SDL_GAMEPAD_BUTTON_LEFT_SHOULDER || b == SDL_GAMEPAD_BUTTON_DPAD_LEFT) {
+            if ((b == SDL_GAMEPAD_BUTTON_LEFT_SHOULDER && !vitaPads()) || b == SDL_GAMEPAD_BUTTON_DPAD_LEFT) {
                 --weaponStep[d->player];
                 break;
             }
-            if (b == SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER || b == SDL_GAMEPAD_BUTTON_DPAD_RIGHT) {
+            if ((b == SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER && !vitaPads()) || b == SDL_GAMEPAD_BUTTON_DPAD_RIGHT) {
                 ++weaponStep[d->player];
                 break;
             }
@@ -741,7 +758,8 @@ bool Pads::event(const SDL_Event& e)
             case SDL_GAMEPAD_BUTTON_RIGHT_STICK: d->eRecentre = true; break;
             case SDL_GAMEPAD_BUTTON_LEFT_STICK: d->precise = true; d->preciseAt = e.gbutton.timestamp; break;
             case SDL_GAMEPAD_BUTTON_START: d->eStart = true; break;
-            case SDL_GAMEPAD_BUTTON_BACK: d->eBack = true; break;
+            // (vita: START pauses; SELECT is held for the picture's switches, render/gl_vita.cpp)
+            case SDL_GAMEPAD_BUTTON_BACK: d->eBack = !vitaPads(); break;
             case SDL_GAMEPAD_BUTTON_TOUCHPAD: d->eTouch = true; d->tClicked = true; break;
             default: break;
             }
@@ -942,6 +960,7 @@ void Pads::apply(Runtime& rt, GunState guns[], Pause& pause, PauseInput& pin, in
             pin.up = pin.up || d.eUp;
             pin.down = pin.down || d.eDown;
             pin.activate = pin.activate || d.eChoose;
+            pin.pad = pin.pad || d.eChoose;
             pin.toggle = pin.toggle || d.eStart || d.eBack || d.eClose;
             d.acc[0] = d.acc[1] = 0;   // the motion while paused is dropped
             d.tDx = d.tDy = 0;

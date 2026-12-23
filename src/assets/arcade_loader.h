@@ -40,6 +40,10 @@ struct RomBytes {
     PagedRom* paged = nullptr;
     size_t size() const;
     void read(size_t off, void* dst, size_t n) const;   // (past the end: zeros)
+#ifdef __vita__
+    mutable size_t winAt_ = SIZE_MAX;   // (read's own piece of a paged region)
+    mutable uint8_t win_[1024];
+#endif
 };
 
 class ArcadeSource : public AssetSource {
@@ -93,6 +97,7 @@ private:
     std::vector<std::string> romStageTags(int stage) const;   // the stage's texture sets from the ROM (no texset file)
     void loadNames();
     std::vector<std::string> names_;          // object ID -> name (arcadeObjectNames)
+    std::vector<uint8_t> texramWork_;   // (loadStage: the 4 MB one set is built in, the same piece for every set)
     bool buildTextureRam(int areaBlock, std::vector<uint8_t>& out, std::string& err);
     // rowSwaps: (odd row, row library entry) pairs applied after the area's own rows (scene events, texset "rows" lines)
     void buildColorXlat(int areaBlock, const std::vector<std::pair<int, int>>& rowSwaps, std::vector<uint8_t>& out) const;

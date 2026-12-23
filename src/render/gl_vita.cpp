@@ -18,6 +18,7 @@
 #include <psp2/gxm.h>
 #include <psp2/kernel/clib.h>
 #include <psp2/kernel/processmgr.h>
+#include <psp2/kernel/threadmgr.h>
 #include <psp2/ctrl.h>
 #include <psp2/display.h>
 #include <psp2/io/stat.h>
@@ -31,6 +32,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <atomic>
+#include <cmath>
 #include <cstring>
 #include <map>
 #include <string>
@@ -579,11 +581,124 @@ GLuint gArrayOn[32] = {};            // the unit's bound array texture
 std::map<GLuint, GLsizei> gTexHeight;
 GLuint gTex2D[32] = {};
 
+// ---- the GPU's own time, and the picture's size that follows it ---------------------------------------------------
+// Every GXM scene gets two notifications (vitaGL's one, for occlusion queries, is not used: render/gl_backend.cpp stubs
+// them): its vertex work done, its pixels done. A thread waits for them in order and keeps the times, so the GPU's time is
+// known without stopping it. The game's picture (framebuffer 0) is then drawn into a part of its texture, kStep / kFull
+// of its width and height, as large as fits a refresh; presentScene stretches that part. ux0:data/hotd-rewrithe/
+// dynres.txt turns it on: without it the picture is always whole (the user would rather have the pixels)
+constexpr int kFull = 16, kLeast = 11;   // (736 x 416 to 506 x 286: 46 x 26 a step)
+int gStep = kFull;
+uint64_t gStepSum = 0;
+bool gDynamic = false;
+int gNeedFull = 0;           // frames to stay whole: a program that reads its pixel's place drew (vglFrag)
+struct SceneMark { uint32_t n = 0; uint64_t at = 0; bool present = false; };
+constexpr uint32_t kMarks = 32;
+SceneMark gMarks[kMarks];
+SceUID gMarkSema = -1;
+bool gPresentScene = false;  // the scene that ends next is the stretch onto the screen
+std::atomic<uint64_t> gGpuVtxSum{0}, gGpuPixSum{0};   // (the log's)
+std::atomic<uint32_t> gGpuFrames{0};
+std::atomic<uint32_t> gGpuLast{0}, gGpuLastNo{0};     // the last frame's pixel time (us), and its number
+
+volatile unsigned int* markAt(uint32_t n, int which) { return sceGxmGetNotificationRegion() + 256 + (n % kMarks) * 2 + which; }
+
+int markThread(SceSize, void*)
+{
+    uint64_t lastV = 0, lastP = 0, vtx = 0, pix = 0;
+    for (uint32_t n = 1;; ++n) {
+        sceKernelWaitSema(gMarkSema, 1, nullptr);
+        const SceneMark m = gMarks[n % kMarks];
+        SceGxmNotification v{markAt(n, 0), n}, p{markAt(n, 1), n};
+        sceGxmNotificationWait(&v);
+        const uint64_t tv = sceKernelGetProcessTimeWide();
+        sceGxmNotificationWait(&p);
+        const uint64_t tp = sceKernelGetProcessTimeWide();
+        if (!m.present) {
+            vtx += tv - std::min(tv, std::max(m.at, lastV));
+            pix += tp - std::min(tp, std::max(tv, lastP));
+        } else {   // (the stretch waits for a free screen buffer: its time says nothing)
+            gGpuVtxSum += vtx, gGpuPixSum += pix, ++gGpuFrames;
+            gGpuLast = uint32_t(pix);
+            ++gGpuLastNo;
+            vtx = pix = 0;
+        }
+        lastV = tv, lastP = tp;
+    }
+    return 0;
+}
+
+void startMarks()
+{
+    gMarkSema = sceKernelCreateSema("hotd gpu marks", 0, 0, int(kMarks), nullptr);
+    if (gMarkSema < 0) return;
+    const SceUID th = sceKernelCreateThread("hotd gpu marks", markThread, 0x50, 16 * 1024, 0, SCE_KERNEL_CPU_MASK_USER_2, nullptr);
+    if (th < 0 || sceKernelStartThread(th, 0, nullptr) < 0) {
+        const SceUID s = gMarkSema;
+        gMarkSema = -1;
+        sceKernelDeleteSema(s);
+        SDL_Log("vita: no thread for the GPU's times: the picture's size stays");
+        gDynamic = false;
+    }
+}
+
+// the size for the next frame, from the GPU's last times (its pixels go with the area; ~1 ms goes with nothing)
+void pickStep()
+{
+    static uint32_t seen = 0;
+    static int wait = 0, calm = 0;
+    if (gNeedFull > 0) --gNeedFull;
+    if (!gDynamic || !gSceneFbo || gNeedFull > 0) {
+        gStep = kFull, calm = 0;
+        return;
+    }
+    const uint32_t no = gGpuLastNo;
+    if (no == seen) return;
+    seen = no;
+    if (wait > 0) { --wait; return; }   // (the frames still under way have the size before)
+    const float ms = float(gGpuLast) / 1000.0f;
+    auto at = [&](int k) { return 1.0f + std::max(ms - 1.0f, 0.0f) * float(k * k) / float(gStep * gStep); };
+    if (ms > 14.8f && gStep > kLeast) {
+        int k = gStep - 1;
+        while (k > kLeast && at(k) > 14.0f) --k;
+        gStep = k, wait = 4, calm = 0;
+    } else if (gStep < kFull && at(gStep + 1) < 13.4f) {
+        if (++calm >= 40) ++gStep, wait = 4, calm = 0;
+    } else {
+        calm = 0;
+    }
+}
+
+int scaled(int v) { return gStep == kFull ? v : (v * gStep + kFull / 2) / kFull; }
+bool toScene() { return gFbo == 0 && gSceneFbo != 0; }
+GLint gScissor[4] = {0, 0, 960, 544};
+void applyViewport()
+{
+    if (toScene()) glViewport(scaled(gViewport[0]), scaled(gViewport[1]), scaled(gViewport[2]), scaled(gViewport[3]));
+    else glViewport(gViewport[0], gViewport[1], gViewport[2], gViewport[3]);
+}
+void applyScissor()
+{
+    if (toScene()) {
+        const int x0 = scaled(gScissor[0]), y0 = scaled(gScissor[1]);
+        glScissor(x0, y0, scaled(gScissor[0] + gScissor[2]) - x0, scaled(gScissor[1] + gScissor[3]) - y0);
+    } else {
+        glScissor(gScissor[0], gScissor[1], gScissor[2], gScissor[3]);
+    }
+}
+void vScissor(GLint x, GLint y, GLsizei w, GLsizei h)
+{
+    gScissor[0] = x, gScissor[1] = y, gScissor[2] = w, gScissor[3] = h;
+    applyScissor();
+}
+
 void vBindFramebuffer(GLenum target, GLuint fbo)
 {
     DBGCHECK("vBindFramebuffer");
+    const bool other = (gFbo == 0) != (fbo == 0) && gStep != kFull;
     gFbo = fbo;
     glBindFramebuffer(target, fbo ? fbo : gSceneFbo);
+    if (other) applyViewport(), applyScissor();
 }
 
 void vFramebufferTexture2D(GLenum target, GLenum attachment, GLenum textarget, GLuint texture, GLint level)
@@ -597,7 +712,29 @@ void vViewport(GLint x, GLint y, GLsizei w, GLsizei h)
 {
     DBGCHECK("vViewport");
     gViewport[0] = x, gViewport[1] = y, gViewport[2] = w, gViewport[3] = h;
-    glViewport(x, y, w, h);
+    applyViewport();
+}
+
+// ---- the graphics memory in use, by kind (the perf log) -----------------------------------------------------------
+std::map<GLuint, uint32_t> gTexBytes, gBufBytes;
+uint64_t gTexTotal = 0, gBufTotal = 0;
+void liveBytes(std::map<GLuint, uint32_t>& m, uint64_t& total, GLuint id, uint32_t bytes)
+{
+    uint32_t& b = m[id];
+    total += bytes;
+    total -= b;
+    b = bytes;
+}
+void vBufferData(GLenum target, GLsizeiptr n, const void* data, GLenum usage)
+{
+    if (target == GL_ARRAY_BUFFER && gArrayBuffer) liveBytes(gBufBytes, gBufTotal, gArrayBuffer, uint32_t(n));
+    glBufferData(target, n, data, usage);
+}
+void vDeleteBuffers(GLsizei n, const GLuint* b)
+{
+    for (GLsizei i = 0; i < n; ++i)
+        if (auto it = gBufBytes.find(b[i]); it != gBufBytes.end()) gBufTotal -= it->second, gBufBytes.erase(it);
+    glDeleteBuffers(n, b);
 }
 
 void vBindBuffer(GLenum target, GLuint b)
@@ -709,6 +846,11 @@ uint64_t gSlotUs[hotd::vitaperf::kSlots] = {};
 std::atomic<uint32_t> gCounts[hotd::vitaperf::kCounters];
 std::atomic<uint64_t> gSndMixUs{0}, gSndBoardUs{0}, gSndWaitUs{0}, gSndFrames{0}, gSndCalls{0}, gSndWorstUs{0};
 
+uint32_t texBytes(GLsizei w, GLsizei h, GLint internal)
+{
+    return uint32_t(w) * uint32_t(h) * (internal == GL_RGBA ? 4u : internal == GL_LUMINANCE_ALPHA ? 2u : internal == GL_RGB ? 3u : 1u);
+}
+
 void bigTexture(const char* what, GLsizei w, GLsizei h, GLint internal)
 {
     const int bpp = internal == GL_RGBA ? 4 : internal == GL_LUMINANCE_ALPHA ? 2 : internal == GL_RGB ? 3 : 1;
@@ -731,6 +873,7 @@ void vTexImage2D(GLenum target, GLint level, GLint internal, GLsizei w, GLsizei 
     if (level == 0) gTexHeight[boundTex()] = h;
     noteUpload("TexImage2D", internal, format, type);
     bigTexture("TexImage2D", w, h, internal);
+    if (level == 0) liveBytes(gTexBytes, gTexTotal, boundTex(), texBytes(w, h, internal));
     glTexImage2D(target, level, internal, w, h, border, format, type, data);
 }
 
@@ -768,6 +911,7 @@ void vTexImage3D(GLenum target, GLint level, GLint internal, GLsizei w, GLsizei 
     const void* none = nullptr;
     convertUpload(internal, format, type, 0, 0, none, conv);
     bigTexture("TexImage3D (atlas)", a.aw, a.ah, internal);
+    liveBytes(gTexBytes, gTexTotal, tex, texBytes(a.aw, a.ah, internal));
     glTexImage2D(GL_TEXTURE_2D, 0, internal, a.aw, a.ah, border, format, type, nullptr);
     (void)data;   // (the game uploads every layer with glTexSubImage3D)
 }
@@ -799,6 +943,8 @@ void vDeleteTextures(GLsizei n, const GLuint* t)
 {
     DBGCHECK("vDeleteTextures");
     for (GLsizei i = 0; i < n; ++i) gAtlases.erase(t[i]), gTexHeight.erase(t[i]);
+    for (GLsizei i = 0; i < n; ++i)
+        if (auto it = gTexBytes.find(t[i]); it != gTexBytes.end()) gTexTotal -= it->second, gTexBytes.erase(it);
     glDeleteTextures(n, t);
 }
 
@@ -851,6 +997,7 @@ void beforeDraw(GLuint prog, GLint first, GLsizei count)
         glUniform4f(loc, x, y, z, w);
     };
     if (p.frag != -1 && p.frag != 0) {
+        if (toScene()) gNeedFull = 30;   // (a program that reads its pixel's place: the picture whole)
         // GL's gl_FragCoord.y from GXM's row: the screen counts from its top; vitaGL draws a framebuffer object
         // turned over (GL's row 0 is its first row), so there WPOS is GL's already
         const float hgt = gFbo ? float(gFboHeight.count(gFbo) ? gFboHeight[gFbo] : 544) : gSceneFbo ? float(hotd::vita::viewH()) : 544.0f;
@@ -886,6 +1033,7 @@ void vDrawArrays(GLenum mode, GLint first, GLsizei count)
     }
     beforeDraw(use, first, count);
     DBGCHECK("vDrawArrays: its uniforms set");
+    if (gWorldDraw == hotd::vita::kWorldArcadeOpaque && use == gCurrent) ++gOpaqueDraws;   // (Renderer::arc_)
     glDrawArrays(mode, first, count);
     DBGCHECK("vDrawArrays: drawn");
 }
@@ -904,7 +1052,7 @@ const Proc kProcs[] = {
     P("glCreateProgram", vCreateProgram), P("glDeleteProgram", vDeleteProgram), P("glAttachShader", vAttachShader),
     P("glLinkProgram", vLinkProgram), P("glGetProgramiv", vGetProgramiv), P("glGetProgramInfoLog", vGetProgramInfoLog),
     P("glIsProgram", vIsProgram), P("glGetUniformLocation", vGetUniformLocation), P("glUseProgram", vUseProgram), P("glBindFramebuffer", vBindFramebuffer),
-    P("glFramebufferTexture2D", vFramebufferTexture2D), P("glViewport", vViewport), P("glBindBuffer", vBindBuffer),
+    P("glFramebufferTexture2D", vFramebufferTexture2D), P("glViewport", vViewport), P("glScissor", vScissor), P("glBufferData", vBufferData), P("glDeleteBuffers", vDeleteBuffers), P("glBindBuffer", vBindBuffer),
     P("glActiveTexture", vActiveTexture), P("glBindTexture", vBindTexture), P("glTexParameteri", vTexParameteri),
     P("glGenerateMipmap", vGenerateMipmap), P("glTexImage2D", vTexImage2D), P("glTexSubImage2D", vTexSubImage2D),
     P("glTexImage3D", vTexImage3D), P("glTexSubImage3D", vTexSubImage3D), P("glDeleteTextures", vDeleteTextures),
@@ -988,14 +1136,24 @@ void presentScene()
     vUseProgram(gBlitProg);
     glBindTexture(GL_TEXTURE_2D, gSceneTex);
     glUniform1i(gBlitTex, 0);
-    glUniform4f(gBlitRect, -1.0f, 1.0f, 2.0f, -2.0f);   // (the top row first: the texture's GL rows bottom up)
+    // (the top row first: the texture's GL rows bottom up. The part drawn, from the texture's lower left corner, over the
+    // whole screen: the rest of the texture falls outside; half a texel less, the filter would mix in what lies past it)
+    const float W = float(hotd::vita::viewW()), H = float(hotd::vita::viewH());
+    const float sx = gStep == kFull ? 1.0f : (float(scaled(int(W))) - 0.5f) / W;
+    const float sy = gStep == kFull ? 1.0f : (float(scaled(int(H))) - 0.5f) / H;
+    glUniform4f(gBlitRect, -1.0f, -1.0f + 2.0f / sy, 2.0f / sx, -2.0f / sy);
     const GLuint fbo = gFbo;
     gFbo = 1;   // (vglFrag: not the screen's; the programs here have none)
     vDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
     gFbo = fbo;
+    gPresentScene = true;
     vglSwapBuffers(GL_FALSE);
+    gPresentScene = false;
+    pickStep();
     glBindFramebuffer(GL_FRAMEBUFFER, gFbo ? gFbo : gSceneFbo);
-    glViewport(vp[0], vp[1], vp[2], vp[3]);
+    (void)vp;
+    applyViewport();
+    applyScissor();
     vUseProgram(cur);
     glBindTexture(GL_TEXTURE_2D, GLuint(tex));
     glActiveTexture(GLenum(unit));
@@ -1022,6 +1180,9 @@ void initVitaGL()
         vglSetFragmentBufferSize(1024 * 1024);
         vglSetUSSEBufferSize(2048 * 1024);
         vglSetupRenderTargetScenesNum(1, 4);
+        // the values of a vertex array's unused attributes: 64 KB for each array by default, and a chapter has ~900 of them
+        // (Renderer::uploadModel's): ~60 MB of the graphics memory went to them
+        vglSetVertexAttribPoolSize(256 * 1024, 1024);
     } else {
         SDL_Log("vita: vitaGL's default GXM rings (gxmrings0.txt)");
     }
@@ -1036,9 +1197,50 @@ void initVitaGL()
     vglWaitVblankStart(GL_TRUE);
     SDL_Log("vita: vitaGL started (960 x 544, %s buffering)", triple ? "triple" : "double");
     initScene();
+    startMarks();
+    if (sceIoGetstat("ux0:data/hotd-rewrithe/dynres.txt", &st) >= 0) {
+        gDynamic = true;
+        SDL_Log("vita: the picture's size follows the GPU's time (dynres.txt)");
+    }
 }
 
 } // namespace
+
+void* hotd::vita::boundTexels() { return vglGetTexDataPointer(GL_TEXTURE_2D); }
+
+bool hotd::vita::boundAsP4()
+{
+    auto a = gAtlases.find(boundTex());
+    void* data = vglGetTexDataPointer(GL_TEXTURE_2D);
+    SceGxmTexture* t = vglGetGxmTexture(GL_TEXTURE_2D);
+    if (a == gAtlases.end() || !data || !t) return false;
+    static uint32_t* palette = nullptr;   // (kept: one for every set)
+    if (!palette) {
+        palette = static_cast<uint32_t*>(vglMemalign(SCE_GXM_PALETTE_ALIGNMENT, 16 * 4));
+        if (!palette) return false;
+        for (uint32_t i = 0; i < 16; ++i) palette[i] = (16 * i + 8) * 0x010101u | (i == 15 ? 0u : 0xFF000000u);
+    }
+    SceGxmTexture p{};
+    const int r = sceGxmTextureInitLinear(&p, data, SCE_GXM_TEXTURE_FORMAT_P4_ABGR, unsigned(a->second.aw) * 2, unsigned(a->second.ah), 0);
+    if (r < 0) {
+        SDL_Log("vita: a palette texture %d x %d: 0x%08X", int(a->second.aw) * 2, int(a->second.ah), unsigned(r));
+        return false;
+    }
+    sceGxmTextureSetPalette(&p, palette);
+    sceGxmTextureSetMinFilter(&p, SCE_GXM_TEXTURE_FILTER_POINT);
+    sceGxmTextureSetMagFilter(&p, SCE_GXM_TEXTURE_FILTER_POINT);
+    sceGxmTextureSetUAddrMode(&p, SCE_GXM_TEXTURE_ADDR_CLAMP);
+    sceGxmTextureSetVAddrMode(&p, SCE_GXM_TEXTURE_ADDR_CLAMP);
+    *t = p;
+    return true;
+}
+
+void hotd::vita::uniform4v(int loc, int n, const float* x)
+{
+    const Loc* l = nullptr;
+    const GLint v = liveLoc(loc, &l);
+    if (v != 0 && l) glUniform4fv(v, std::min<GLsizei>(n, l->elems), x);
+}
 
 void hotd::vita::worldDraw(WorldDraw kind) { gWorldDraw = kind; }
 uint64_t hotd::vitaperf::nowUs() { return sceKernelGetProcessTimeWide(); }
@@ -1055,7 +1257,41 @@ void hotd::vitaperf::soundThread(uint64_t mixUs, uint64_t boardUs, uint64_t wait
 
 // ---- SDL's OpenGL calls, linked here (-Wl,--wrap) -----------------------------------------------------------------
 
+void hotd::vita::fullView(bool on)
+{
+    static GLuint kept = 0;   // the game's own framebuffer while the menus draw on the screen's
+    static int w = 0, h = 0;
+    if (!gInit || on == (kept != 0) || (on && !gSceneFbo)) return;
+    if (on) {
+        kept = gSceneFbo, w = viewW(), h = viewH();
+        gSceneFbo = 0;
+        setViewSize(960, 544);
+    } else {
+        gSceneFbo = kept, kept = 0;
+        setViewSize(w, h);
+    }
+    gStep = kFull;
+    if (gFbo == 0) glBindFramebuffer(GL_FRAMEBUFFER, gSceneFbo);
+    gViewport[0] = gViewport[1] = 0, gViewport[2] = viewW(), gViewport[3] = viewH();
+    applyViewport();
+    applyScissor();
+}
+
 extern "C" {
+
+int __real_sceGxmEndScene(SceGxmContext* c, const SceGxmNotification* v, const SceGxmNotification* p);
+int __wrap_sceGxmEndScene(SceGxmContext* c, const SceGxmNotification* v, const SceGxmNotification* p)
+{
+    if (gMarkSema < 0) return __real_sceGxmEndScene(c, v, p);
+    static uint32_t n = 0;
+    ++n;
+    gMarks[n % kMarks] = SceneMark{n, sceKernelGetProcessTimeWide(), gPresentScene};
+    const SceGxmNotification mv{markAt(n, 0), n}, mp{markAt(n, 1), n};
+    const int r = __real_sceGxmEndScene(c, &mv, &mp);
+    if (r >= 0) sceKernelSignalSema(gMarkSema, 1);
+    else --n;
+    return r;
+}
 
 SDL_GLContext __wrap_SDL_GL_CreateContext(SDL_Window*)
 {
@@ -1088,6 +1324,15 @@ bool __wrap_SDL_GL_SetSwapInterval(int interval)
 bool __wrap_SDL_GL_SwapWindow(SDL_Window*)
 {
     DBGCHECK("before the swap");
+    // gputime.txt: the frame's drawing waited for here, so the log has the GPU's own time a frame (to measure: the CPU
+    // and the GPU no longer work at the same time)
+    static const bool gpuTime = [] { SceIoStat st; return sceIoGetstat("ux0:data/hotd-rewrithe/gputime.txt", &st) >= 0; }();
+    static uint64_t gpuUs = 0;
+    if (gpuTime) {
+        const uint64_t g0 = sceKernelGetProcessTimeWide();
+        glFinish();
+        gpuUs += sceKernelGetProcessTimeWide() - g0;
+    }
     const uint64_t t0 = sceKernelGetProcessTimeWide();
     if (gSteady30) {   // (a frame shown for two refreshes at least: an even beat where some frames miss the 60)
         static int last = 0;
@@ -1120,6 +1365,7 @@ bool __wrap_SDL_GL_SwapWindow(SDL_Window*)
     DBGCHECK("after the swap");
     static uint64_t since = t1, swapUs = 0, draws = 0, opaque = 0, verts = 0, bytes = 0;
     static unsigned frames = 0;
+    gStepSum += uint64_t(gStep);
     swapUs += t1 - t0, draws += gDraws, opaque += gOpaqueDraws, verts += gVerts, bytes += gUploadBytes, ++frames;
     gDraws = 0, gOpaqueDraws = 0, gVerts = 0, gUploadBytes = 0;
     if (t1 - since >= 1000000) {
@@ -1139,6 +1385,24 @@ bool __wrap_SDL_GL_SwapWindow(SDL_Window*)
         SDL_Log("vita perf:   in the HUD: the 2D layer composed %.1f ms, sent %.1f; the frame outside these parts %.1f ms",
                 ms(HudCells), ms(HudSend), s * 1000.0 / f - double(swapUs) / 1000.0 / f - ms(Logic) - ms(Sound) - ms(View) -
                 ms(HudUnder) - ms(Hud) - ms(Menu));
+        if (gpuTime) SDL_Log("vita perf:   gputime.txt: the wait for the GPU at the frame's end %.1f ms", double(gpuUs) / 1000.0 / f);
+        gpuUs = 0;
+        SDL_Log("vita perf:   the game's loop: after the swap and the events %.1f ms, the ticks %.1f, the picture %.1f, the swap "
+                "and this log %.1f", ms(LoopEvents), ms(LoopTicks), ms(LoopDraw), ms(LoopEnd));
+        {
+            const double gf = std::max(1.0, double(gGpuFrames.exchange(0)));
+            SDL_Log("vita perf:   the GPU: vertices %.1f ms, pixels %.1f (without the stretch); the picture's size %d/%d now, %.1f on "
+                    "average", double(gGpuVtxSum.exchange(0)) / 1000.0 / gf, double(gGpuPixSum.exchange(0)) / 1000.0 / gf, gStep, kFull,
+                    double(gStepSum) / f);
+            gStepSum = 0;
+            static int every = 0;
+            if (++every % 5 == 0) {
+                const struct mallinfo mi = mallinfo();
+                SDL_Log("vita perf:   memory: heap %u MB used, %u free; graphics %u MB free (textures %u MB in %u, buffers %u MB in %u)",
+                        unsigned(mi.uordblks >> 20), unsigned(mi.fordblks >> 20), unsigned(vglMemFree(VGL_MEM_ALL) >> 20),
+                        unsigned(gTexTotal >> 20), unsigned(gTexBytes.size()), unsigned(gBufTotal >> 20), unsigned(gBufBytes.size()));
+            }
+        }
         {
             const double fr = double(gSndFrames.exchange(0)), calls = double(gSndCalls.exchange(0));
             const double mixUs = double(gSndMixUs.exchange(0)), boardUs = double(gSndBoardUs.exchange(0));

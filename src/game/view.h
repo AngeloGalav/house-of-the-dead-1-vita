@@ -66,6 +66,8 @@ public:
     // menus3: the custom blood colour (0xRRGGBB; -1 none) changed in place (the arcade models' palette entry 1023:
     // drawn so from the next frame; the PC models' blood pages keep the colour they were loaded with)
     void setBloodCustom(int rgb) { bloodCustom_ = rgb; }
+    // the same world for a new game (another Runtime: its counters start again): what follows them is sent again
+    void newGame() { colorRowsSerial_ = extraRowsSerial_ = palAnimSerial_ = ~0u; }
 
     // the camera of the last frame (the runtime's view matrix)
     void updateCamera(const Runtime& rt);
@@ -90,6 +92,9 @@ public:
     // vita: an arcade model of the model table not loaded with the stage, built and uploaded on its first draw (all of
     // them a chapter were ~100 MB of vertices)
     void lazyModel(uint32_t id);
+    void otherWorld(const Runtime& rt, uint32_t table, const std::set<int>* zone, std::vector<DrawItem>& items);
+    uint32_t otherTable_ = 0;                // (otherWorld: the table read, its placements)
+    std::vector<Placement> otherPlaced_;
     // leftovers: the Ragdoll mod's walls (game/ragdoll.h; null: none built: the mod off at the chapter's load)
     const RagdollWalls* ragdollWalls() const { return walls_.objs.empty() ? nullptr : &walls_; }
     Camera cam;

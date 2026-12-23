@@ -56,6 +56,7 @@ const char* const* padNames(int style)
     static N kSc = {"A", "B", "X", "Y", "LB", "RB", "LT", "RT", "LS", "RS", "Start", "Back", "Misc", "R Grip", "L Grip", "Paddle 3", "Paddle 4", DP};
     static N kDeck = {"A", "B", "X", "Y", "L1", "R1", "L2", "R2", "L3", "R3", "Menu", "View", "...", "R4", "L4", "R5", "L5", DP};
     static N kGen = {"1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11", "12", "13", "14", "15", "16", "17", DP};
+    static N kVita = {"Cross", "Circle", "Square", "Triangle", "L", "R", "L2", "R2", "L3", "R3", "START", "SELECT", "Misc", "Paddle 1", "Paddle 2", "Paddle 3", "Paddle 4", DP};
 #undef DP
     switch (style) {
     case SDL_GAMEPAD_TYPE_XBOX360: return k360;
@@ -77,6 +78,7 @@ const char* const* padNames(int style)
     case kPsSteamController: return kSc;
     case kPsSteamDeck: return kDeck;
     case kPsGeneric: return kGen;
+    case kPsVita: return kVita;
     default: return kOne;   // Xbox One / Series, STANDARD, UNKNOWN, a Steam Input pad Steam names no type for
     }
 }

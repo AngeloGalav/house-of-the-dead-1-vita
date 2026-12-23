@@ -61,6 +61,9 @@ struct Vertex {
     uint8_t color[4];    // DirectRgba: RGBA of untextured polygons. Model2Indexed: palette base r, g, b (5 bit), luma table
     uint16_t palette = 0xFFFF;   // Model2Indexed: the polygon's palette entry 0-1023 (palette animation), 0xFFFF = none
     uint16_t lodCoef = 0;        // Model2Indexed: distance coefficient index (polygon attr bits 27-31), texture mip level
+#ifdef __vita__
+    float plane = 0;             // Model2Indexed: normal . the polygon's first corner (render/vita_shaders.cpp aPlane)
+#endif
 };
 
 struct TextureSet {
@@ -164,6 +167,9 @@ public:
     {
         requested_[stage].insert(requested_[stage].end(), ids.begin(), ids.end());
     }
+
+    // vita (the Gallery): loadStage makes the requested models alone, not the chapter's world and skies
+    bool modelsOnly = false;
 
 protected:
     std::map<int, std::vector<uint32_t>> requested_;
